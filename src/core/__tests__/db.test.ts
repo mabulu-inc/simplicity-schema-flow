@@ -158,7 +158,6 @@ describe('db', () => {
       proxy = undefined;
     });
 
-    /** Holds each connection silent for `delayMs`, then forwards it to the test database, as a paused database does while it resumes. */
     async function slowToAnswer(delayMs: number, params = ''): Promise<string> {
       const target = new URL(TEST_URL);
       const server = net.createServer((client) => {
