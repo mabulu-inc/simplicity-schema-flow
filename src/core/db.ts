@@ -34,11 +34,18 @@ export interface ClientOptions {
 // Pool cache keyed by connection string
 const pools = new Map<string, pg.Pool>();
 
+/** libpq's connect timeout (`connect_timeout` in the URL, else `PGCONNECT_TIMEOUT`, in seconds), which the pg JS driver ignores. */
+function connectTimeoutMillis(connectionString: string): number | undefined {
+  const raw = URL.parse(connectionString)?.searchParams.get('connect_timeout') ?? process.env.PGCONNECT_TIMEOUT;
+  const seconds = Number(raw);
+  return raw && Number.isFinite(seconds) ? seconds * 1000 : undefined;
+}
+
 /** Get or create a connection pool for the given connection string. */
 export function getPool(connectionString: string): pg.Pool {
   let pool = pools.get(connectionString);
   if (!pool) {
-    pool = new Pool({ connectionString });
+    pool = new Pool({ connectionString, connectionTimeoutMillis: connectTimeoutMillis(connectionString) });
     pools.set(connectionString, pool);
   }
   return pool;
@@ -215,7 +222,10 @@ export async function withTransaction<T>(
 export async function testConnection(connectionString: string): Promise<boolean> {
   try {
     // Use a direct client rather than the pool to avoid polluting the cache
-    const client = new pg.Client({ connectionString, connectionTimeoutMillis: 5000 });
+    const client = new pg.Client({
+      connectionString,
+      connectionTimeoutMillis: connectTimeoutMillis(connectionString) ?? 5000,
+    });
     await client.connect();
     await client.query('SELECT 1');
     await client.end();

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **schema-flow now honors `connect_timeout` and `PGCONNECT_TIMEOUT`.** The
+  connection check every database command runs first gave up after 5 seconds
+  whatever you set, so a database slow to answer (one resuming from a
+  pause takes 20–35 seconds) failed with "Could not connect to database". Set
+  `?connect_timeout=60` on the URL, or `PGCONNECT_TIMEOUT=60`, and both the
+  check and the connection pool wait that long. With neither set, the check
+  still gives up after 5 seconds.
+
 ## [0.26.0] - 2026-10-31
 
 ### Added

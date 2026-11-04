@@ -668,6 +668,10 @@ environments:
 | `quiet`            | `--quiet`                     | `false`      | Suppress non-error output                                               |
 | `json`             | `--json`                      | `false`      | Output in JSON format                                                   |
 
+### 5.4 Connect Timeout
+
+How long to wait for a connection follows libpq: `connect_timeout` in the connection URL, in seconds, else `PGCONNECT_TIMEOUT`. It bounds both the pre-flight connection check and the pool. With neither set, the check gives up after 5 seconds and the pool waits indefinitely. The check must never give up sooner than a configured timeout allows, because the work it guards would have waited.
+
 ---
 
 ## 6. CLI Commands

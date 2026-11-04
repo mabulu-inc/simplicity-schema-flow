@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { getPool, closePool, withClient, withTransaction, testConnection, TRANSIENT_ERROR_CODES } from '../db.js';
 import pg from 'pg';
+import net from 'node:net';
 
 const TEST_URL = process.env.DATABASE_URL!;
 
@@ -140,6 +141,87 @@ describe('db', () => {
       const result = await testConnection('postgresql://localhost:59999/nonexistent');
       expect(result).toBe(false);
     });
+  });
+
+  describe('connect timeout', () => {
+    const savedEnv = process.env.PGCONNECT_TIMEOUT;
+    const sockets = new Set<net.Socket>();
+    const timers = new Set<NodeJS.Timeout>();
+    let proxy: net.Server | undefined;
+
+    afterEach(async () => {
+      if (savedEnv === undefined) delete process.env.PGCONNECT_TIMEOUT;
+      else process.env.PGCONNECT_TIMEOUT = savedEnv;
+      timers.forEach(clearTimeout);
+      sockets.forEach((s) => s.destroy());
+      await new Promise<void>((resolve) => (proxy ? proxy.close(() => resolve()) : resolve()));
+      proxy = undefined;
+    });
+
+    /** Holds each connection silent for `delayMs`, then forwards it to the test database, as a paused database does while it resumes. */
+    async function slowToAnswer(delayMs: number, params = ''): Promise<string> {
+      const target = new URL(TEST_URL);
+      const server = net.createServer((client) => {
+        sockets.add(client);
+        client.on('error', () => {});
+        timers.add(
+          setTimeout(() => {
+            const upstream = net.connect(Number(target.port), target.hostname);
+            sockets.add(upstream);
+            upstream.on('error', () => client.destroy());
+            client.pipe(upstream).pipe(client);
+          }, delayMs),
+        );
+      });
+      proxy = server;
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+      const { port } = server.address() as net.AddressInfo;
+      const url = new URL(TEST_URL);
+      url.hostname = '127.0.0.1';
+      url.port = String(port);
+      url.search = params;
+      return url.toString();
+    }
+
+    it('testConnection waits as long as connect_timeout in the URL allows', async () => {
+      const url = await slowToAnswer(6000, '?connect_timeout=15');
+      expect(await testConnection(url)).toBe(true);
+    }, 20000);
+
+    it('testConnection waits as long as PGCONNECT_TIMEOUT allows', async () => {
+      process.env.PGCONNECT_TIMEOUT = '15';
+      const url = await slowToAnswer(6000);
+      expect(await testConnection(url)).toBe(true);
+    }, 20000);
+
+    it('connect_timeout in the URL wins over PGCONNECT_TIMEOUT', async () => {
+      process.env.PGCONNECT_TIMEOUT = '1';
+      const url = await slowToAnswer(6000, '?connect_timeout=15');
+      expect(await testConnection(url)).toBe(true);
+    }, 20000);
+
+    it('testConnection gives up once connect_timeout passes', async () => {
+      const url = await slowToAnswer(60000, '?connect_timeout=1');
+      const started = Date.now();
+      expect(await testConnection(url)).toBe(false);
+      expect(Date.now() - started).toBeLessThan(4000);
+    }, 20000);
+
+    it('testConnection still gives up after 5 seconds when no timeout is set', async () => {
+      delete process.env.PGCONNECT_TIMEOUT;
+      const url = await slowToAnswer(60000);
+      const started = Date.now();
+      expect(await testConnection(url)).toBe(false);
+      expect(Date.now() - started).toBeLessThan(8000);
+    }, 20000);
+
+    it('the pool gives up once connect_timeout passes', async () => {
+      const url = await slowToAnswer(60000, '?connect_timeout=1');
+      const started = Date.now();
+      await expect(withClient(url, (client) => client.query('SELECT 1'))).rejects.toThrow();
+      expect(Date.now() - started).toBeLessThan(4000);
+      await closePool();
+    }, 20000);
   });
 
   describe('retry logic', () => {

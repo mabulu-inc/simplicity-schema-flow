@@ -220,6 +220,8 @@ DATABASE_URL=postgresql://user:pass@localhost:5432/mydb
 SCHEMA_FLOW_DATABASE_URL=postgresql://user:pass@localhost:5432/mydb
 ```
 
+schema-flow waits as long as libpq would for a connection: `connect_timeout` in the URL (in seconds), else `PGCONNECT_TIMEOUT`. With neither set, the pre-flight connection check gives up after 5 seconds, so a database that takes longer to answer (one resuming from a pause, for instance) needs `?connect_timeout=60` or similar.
+
 ### Config file
 
 Optional `schema-flow.config.yaml` at project root:
