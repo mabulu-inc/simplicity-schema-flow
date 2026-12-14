@@ -59,6 +59,7 @@ export type OperationType =
   | 'drop_foreign_key'
   | 'add_unique_constraint'
   | 'drop_unique_constraint'
+  | 'rename_unique_constraint'
   | 'add_exclusion_constraint'
   | 'drop_exclusion_constraint'
   | 'add_primary_key'
@@ -1075,7 +1076,20 @@ function diffTables(
     const existing = actual.get(desiredTable.table);
     if (existing) assertPartitioningUnchanged(desiredTable, existing);
     const tableOps = existing
-      ? alterTableOps(desiredTable, existing, pgSchema, sequenceGrants)
+      ? alterTableOps(
+          {
+            ...desiredTable,
+            ...foldColumnLevelUniques(
+              desiredTable.table,
+              desiredTable.columns,
+              desiredTable.indexes ?? [],
+              existing.indexes,
+            ),
+          },
+          existing,
+          pgSchema,
+          sequenceGrants,
+        )
       : createTableOps(desiredTable, pgSchema, sequenceGrants);
     // Composite (multi-column) foreign keys are table-level, so they're
     // reconciled here for both new and existing tables (existing → undefined
@@ -1496,18 +1510,6 @@ function alterTableOps(
   const desiredColMap = new Map(desired.columns.map((c) => [c.name, c]));
   const desiredPk = new Set(primaryKeyColumns(desired));
 
-  // Unique constraints the desired schema declares via `indexes:` (as
-  // `as_constraint: true` entries) rather than as a column-level `unique: true`.
-  // A single-column one of these introspects back as `col.unique`, so diffColumn
-  // must know it's declared — otherwise it would schedule the constraint for a
-  // destructive drop that diffIndexes never re-adds (issue #73).
-  const declaredUniqueConstraintNames = new Set<string>();
-  for (const idx of desired.indexes ?? []) {
-    if (idx.unique && idx.as_constraint) {
-      declaredUniqueConstraintNames.add(idx.name || defaultIndexName(desired.table, idx));
-    }
-  }
-
   // Add new columns
   for (const col of desired.columns) {
     const existingCol = existingColMap.get(col.name);
@@ -1569,15 +1571,7 @@ function alterTableOps(
     } else {
       // Alter existing column if different
       ops.push(
-        ...diffColumn(
-          desired.table,
-          col,
-          existingCol,
-          pgSchema,
-          !!desired.partition_by,
-          declaredUniqueConstraintNames,
-          desiredPk.has(col.name),
-        ),
+        ...diffColumn(desired.table, col, existingCol, pgSchema, !!desired.partition_by, desiredPk.has(col.name)),
       );
     }
   }
@@ -2049,7 +2043,6 @@ function diffColumn(
   existing: ColumnDef,
   pgSchema: string,
   partitioned = false,
-  declaredUniqueConstraintNames: Set<string> = new Set(),
   inDesiredPk = !!desired.primary_key,
 ): Operation[] {
   const ops: Operation[] = [];
@@ -2183,29 +2176,31 @@ function diffColumn(
   // this only when a column (or its table) was first created, so an existing
   // column that gained or lost `unique: true` was never reconciled: `drift`
   // reported it forever while `plan`/`run` emitted nothing (issue #66 follow-up).
-  // diffIndexes deliberately leaves column-level uniques to the column path, so
-  // this is the only place they are reconciled.
+  // The desired table is folded (foldColumnLevelUniques), so this also covers a
+  // single-column unique declared under `indexes:`.
+  const defaultUniqueName = `${table}_${desired.name}_key`;
+  const desiredUniqueName = desired.unique_name || defaultUniqueName;
+  const existingUniqueName = existing.unique_name || defaultUniqueName;
   if (!!desired.unique && !existing.unique) {
     ops.push(...createIndexOps(table, columnUniqueIndex(table, desired), pgSchema, partitioned));
   } else if (!desired.unique && !!existing.unique) {
-    const name = existing.unique_name || `${table}_${desired.name}_key`;
-    // The same constraint may instead be declared in the table's `indexes:` as
-    // an `as_constraint: true` unique index. Introspection folds a single-column
-    // unique constraint into `existing.unique` (it never appears in
-    // `existing.indexes`), so from the column's view it looks undeclared — but
-    // diffIndexes already recognizes the `indexes:` entry as present-and-correct
-    // and emits nothing. Dropping it here would make the additive and destructive
-    // planners disagree, silently removing a declared constraint under
-    // --allow-destructive (issue #73). Leave it to diffIndexes when it's claimed.
-    if (!declaredUniqueConstraintNames.has(name)) {
-      ops.push({
-        type: 'drop_unique_constraint',
-        phase: 6,
-        objectName: `${table}.${name}`,
-        sql: `ALTER TABLE "${pgSchema}"."${table}" DROP CONSTRAINT IF EXISTS "${name}"`,
-        destructive: true,
-      });
-    }
+    ops.push({
+      type: 'drop_unique_constraint',
+      phase: 6,
+      objectName: `${table}.${existingUniqueName}`,
+      sql: `ALTER TABLE "${pgSchema}"."${table}" DROP CONSTRAINT IF EXISTS "${existingUniqueName}"`,
+      destructive: true,
+    });
+  } else if (!!desired.unique && desiredUniqueName !== existingUniqueName) {
+    // Same constraint, different name: rename it in place (catalog-only, and
+    // PG renames the backing index with it) instead of building a second one.
+    ops.push({
+      type: 'rename_unique_constraint',
+      phase: 6,
+      objectName: `${table}.${existingUniqueName}`,
+      sql: `ALTER TABLE "${pgSchema}"."${table}" RENAME CONSTRAINT "${existingUniqueName}" TO "${desiredUniqueName}"`,
+      destructive: false,
+    });
   }
 
   // Comment change
@@ -2245,6 +2240,61 @@ function indexKeySlug(key: IndexKey): string {
 
 /** Default generated name for an index missing `name` in YAML. Exported so
  *  drift can compute the same name. */
+/**
+ * Whether a unique index is one that a column's `unique` can express: a plain
+ * single-column UNIQUE constraint with no option only `indexes:` can carry.
+ */
+export function isColumnLevelUnique(idx: IndexDef): boolean {
+  return (
+    !!idx.unique &&
+    !!idx.as_constraint &&
+    idx.columns.length === 1 &&
+    typeof idx.columns[0] === 'string' &&
+    !idx.nulls_not_distinct &&
+    !idx.deferrable &&
+    !idx.comment &&
+    !idx.include
+  );
+}
+
+/**
+ * One table's columns and indexes in canonical form: every index a column's
+ * `unique` can express is folded into that column (`unique`, plus
+ * `unique_name` when the name is not the default `<table>_<col>_key`).
+ *
+ * A schema may declare one constraint either way, and introspection reports it
+ * folded, so introspection, the planner and drift all compare through this one
+ * function. Folding only one side is what made drift and plan report a declared
+ * constraint as missing (#9, #11, #73, #91). Inputs are not mutated.
+ *
+ * An entry stays in `indexes` when its column already declares `unique`
+ * itself, or when `heldAsIndexes` (the other side's indexes) has an index of
+ * that name: that is one index being redefined, and it must stay one
+ * comparison, or the planner would split its drop and create across two paths
+ * and the drop alone would be held back (#80).
+ */
+export function foldColumnLevelUniques(
+  table: string,
+  columns: ColumnDef[],
+  indexes: IndexDef[],
+  heldAsIndexes: IndexDef[] = [],
+): { columns: ColumnDef[]; indexes: IndexDef[] } {
+  const held = new Set(heldAsIndexes.map((idx) => idx.name));
+  const folded = columns.map((c) => ({ ...c }));
+  const rest: IndexDef[] = [];
+  for (const idx of indexes) {
+    const name = idx.name || defaultIndexName(table, idx);
+    const col = isColumnLevelUnique(idx) ? folded.find((c) => c.name === idx.columns[0]) : undefined;
+    if (col && !col.unique && !held.has(name)) {
+      col.unique = true;
+      if (name !== `${table}_${col.name}_key`) col.unique_name = name;
+      continue;
+    }
+    rest.push(idx);
+  }
+  return { columns: folded, indexes: rest };
+}
+
 export function defaultIndexName(table: string, idx: IndexDef): string {
   const prefix = idx.unique && idx.as_constraint ? 'uq' : 'idx';
   return `${prefix}_${table}_${idx.columns.map(indexKeySlug).join('_')}`;
@@ -2339,18 +2389,7 @@ function diffIndexes(
 
   for (const idx of desired) {
     const name = idx.name || defaultIndexName(table, idx);
-    if (
-      idx.unique &&
-      idx.as_constraint &&
-      idx.columns.length === 1 &&
-      !idx.nulls_not_distinct &&
-      !idx.deferrable &&
-      !idx.comment &&
-      !idx.include &&
-      columnLevelUniqueNames.has(name)
-    ) {
-      continue;
-    }
+    if (isColumnLevelUnique(idx) && columnLevelUniqueNames.has(name)) continue;
     const existingIdx = existingByName.get(name);
     if (!existingIdx) {
       if (columnLevelUniqueNames.has(name)) {

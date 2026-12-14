@@ -6,6 +6,7 @@
  */
 
 import type pg from 'pg';
+import { foldColumnLevelUniques } from '../planner/index.js';
 import type {
   TableSchema,
   ColumnDef,
@@ -481,25 +482,6 @@ export async function getExistingRoles(client: Client): Promise<RoleSchema[]> {
   });
 }
 
-/**
- * Whether a unique index is one that `columns[].unique` can express: a plain
- * single-column UNIQUE constraint with no option that only `indexes:` can
- * carry. Introspection folds these into the column, so anything comparing
- * against introspected state must fold the desired side by the same rule.
- */
-export function isColumnLevelUnique(idx: IndexDef): boolean {
-  return (
-    !!idx.unique &&
-    !!idx.as_constraint &&
-    idx.columns.length === 1 &&
-    typeof idx.columns[0] === 'string' &&
-    !idx.nulls_not_distinct &&
-    !idx.deferrable &&
-    !idx.comment &&
-    !idx.include
-  );
-}
-
 /** Introspect a single table, returning a TableSchema-compatible structure. */
 export async function introspectTable(client: Client, tableName: string, schema: string): Promise<TableSchema> {
   const columns = await getColumns(client, tableName, schema);
@@ -566,30 +548,13 @@ export async function introspectTable(client: Client, tableName: string, schema:
     }
   }
 
-  // Surface "vanilla" single-column constraint-backed unique indexes as
-  // `col.unique = true` rather than as table-level `indexes:` entries —
-  // that matches how users typically declare them with `unique: true` on
-  // the column. Anything with non-default features (nulls_not_distinct,
-  // deferrable, comment, include columns) stays in `indexes:` because
-  // those can't be represented column-level.
-  const indexesAfterColumnMerge: IndexDef[] = [];
-  for (const idx of indexes) {
-    if (isColumnLevelUnique(idx)) {
-      const colName = idx.columns[0] as string;
-      const col = columns.find((c) => c.name === colName);
-      if (col && idx.name) {
-        col.unique = true;
-        const defaultName = `${tableName}_${colName}_key`;
-        if (idx.name !== defaultName) col.unique_name = idx.name;
-        continue;
-      }
-    }
-    indexesAfterColumnMerge.push(idx);
-  }
+  // A plain single-column UNIQUE constraint surfaces as the column's
+  // `unique`, the way it is usually declared.
+  const folded = foldColumnLevelUniques(tableName, columns, indexes);
 
   const result: TableSchema = {
     table: tableName,
-    columns,
+    columns: folded.columns,
   };
 
   if (partitionBy) result.partition_by = partitionBy;
@@ -597,7 +562,7 @@ export async function introspectTable(client: Client, tableName: string, schema:
   if (compositePk.columns.length > 1) result.primary_key = compositePk.columns;
   if (compositePk.constraintName) result.primary_key_name = compositePk.constraintName;
   if (Object.keys(storage).length > 0) result.storage = storage;
-  if (indexesAfterColumnMerge.length > 0) result.indexes = indexesAfterColumnMerge;
+  if (folded.indexes.length > 0) result.indexes = folded.indexes;
   if (checks.length > 0) result.checks = checks;
   if (compositeForeignKeys.length > 0) result.foreign_keys = compositeForeignKeys;
   if (exclusionConstraints.length > 0) result.exclusion_constraints = exclusionConstraints;

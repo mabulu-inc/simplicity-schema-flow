@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   also now reports a column-level `unique: true` whose constraint the database
   holds under a name other than the default. A missing or undeclared unique
   constraint is reported under its constraint name.
+- Changing only the name of a single-column unique constraint now renames it in
+  place. Before, a renamed `unique_name` was never applied at all. A rename
+  under `indexes:` built a second constraint and held back dropping the old
+  one, which left the column with two. `plan` and `drift` now treat a
+  single-column unique the same whether the schema declares it on the column or
+  under `indexes:`.
 - Changing a function's return type now applies without `--allow-destructive`
   (and in `--stage before-deploy`). Before, the run held the change back, left
   the old function in place and reported nothing wrong, so code expecting the

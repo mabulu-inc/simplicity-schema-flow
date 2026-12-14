@@ -2298,8 +2298,8 @@ describe('Planner', () => {
       const actual = emptyActual();
       actual.tables.set('users', {
         table: 'users',
-        columns: [{ name: 'email', type: 'text' }],
-        indexes: [{ columns: ['email'], name: 'uq_users_email', unique: true, as_constraint: true }],
+        // Introspection reports a plain single-column unique constraint on its column.
+        columns: [{ name: 'email', type: 'text', unique: true, unique_name: 'uq_users_email' }],
       });
       const result = buildPlan(desired, actual);
       expect(result.blocked.some((o) => o.type === 'drop_unique_constraint')).toBe(true);
@@ -2335,8 +2335,8 @@ describe('Planner', () => {
       const actual = emptyActual();
       actual.tables.set('users', {
         table: 'users',
-        columns: [{ name: 'email', type: 'text' }],
-        indexes: [{ columns: ['email'], name: 'uq_users_email', unique: true, as_constraint: true }],
+        // Introspection reports a plain single-column unique constraint on its column.
+        columns: [{ name: 'email', type: 'text', unique: true, unique_name: 'uq_users_email' }],
       });
       const result = buildPlan(desired, actual);
       const indexOps = findOps(result.operations, 'add_index');

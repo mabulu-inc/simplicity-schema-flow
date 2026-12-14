@@ -447,6 +447,13 @@ PG restricts constraint-backed indexes to bare columns, default ordering
 (`ASC NULLS LAST`), btree, no partial `where:`, no `opclass`. The parser
 rejects any of those at load time so you don't get a Postgres error mid-apply.
 
+A single-column `as_constraint` entry with no `deferrable:`, `comment:`,
+`include:` or `nulls_not_distinct:` is the same constraint as `unique: true`
+(plus `unique_name:`) on the column. Either form works, and `plan` and `drift`
+treat them as identical: switching between them changes nothing in the
+database. Changing only the constraint's name renames it in place
+(`rename_unique_constraint`, not blocked without `--allow-destructive`).
+
 ### `deferrable`
 
 Defers the unique-check from per-statement to commit-time. Two modes:

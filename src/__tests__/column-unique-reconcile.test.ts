@@ -118,3 +118,89 @@ columns:
     }
   });
 });
+
+async function uniqueNames(connStr: string, schema: string, table: string): Promise<string[]> {
+  const pool = new pg.Pool({ connectionString: connStr });
+  try {
+    const r = await pool.query(
+      `SELECT con.conname FROM pg_constraint con JOIN pg_class c ON c.oid=con.conrelid
+       JOIN pg_namespace ns ON ns.oid=c.relnamespace
+       WHERE con.contype='u' AND c.relname=$2 AND ns.nspname=$1 ORDER BY 1`,
+      [schema, table],
+    );
+    return r.rows.map((row) => row.conname as string);
+  } finally {
+    await pool.end();
+  }
+}
+
+// One single-column unique constraint, declared on the column or under
+// `indexes:`, is the same constraint to plan and drift (#91).
+describe('single-column unique: column and indexes: forms are one constraint (#91)', () => {
+  const columnForm = (name: string) => `
+table: regions
+columns:
+  - { name: id, type: bigserial, primary_key: true }
+  - { name: legacy_id, type: bigint, unique: true, unique_name: ${name} }
+`;
+  const indexesForm = (name: string) => `
+table: regions
+columns:
+  - { name: id, type: bigserial, primary_key: true }
+  - { name: legacy_id, type: bigint }
+indexes:
+  - { name: ${name}, columns: [legacy_id], unique: true, as_constraint: true }
+`;
+
+  async function planFor(project: Awaited<ReturnType<typeof useTestProject>>, allowDestructive: boolean) {
+    const { desired, actual } = await buildDesiredAndActual(project.config, logger);
+    return buildPlan(desired, actual, { allowDestructive, pgSchema: project.config.pgSchema });
+  }
+
+  it('switching forms under the same name plans nothing and drifts nothing', async () => {
+    for (const [from, to] of [
+      [columnForm, indexesForm],
+      [indexesForm, columnForm],
+    ]) {
+      const project = await useTestProject(DATABASE_URL);
+      try {
+        writeSchema(project.dir, { 'tables/regions.yaml': from('regions_legacy_uq') });
+        await project.migrate();
+        writeSchema(project.dir, { 'tables/regions.yaml': to('regions_legacy_uq') });
+        const plan = await planFor(project, true);
+        expect(plan.operations).toEqual([]);
+        expect((await project.drift()).items).toEqual([]);
+      } finally {
+        await project.cleanup();
+      }
+    }
+  });
+
+  it('renames the constraint in place when only its name changes, in either form', async () => {
+    for (const form of [columnForm, indexesForm]) {
+      const project = await useTestProject(DATABASE_URL);
+      const s = project.config.pgSchema;
+      try {
+        writeSchema(project.dir, { 'tables/regions.yaml': form('regions_legacy_old') });
+        await project.migrate();
+        writeSchema(project.dir, { 'tables/regions.yaml': form('regions_legacy_new') });
+
+        const plan = await planFor(project, false);
+        expect(plan.blocked).toEqual([]);
+        expect(plan.operations.map((o) => o.type)).toEqual(['rename_unique_constraint']);
+
+        await execute({
+          connectionString: project.config.connectionString,
+          operations: plan.operations,
+          pgSchema: s,
+          logger,
+        });
+        expect(await uniqueNames(project.config.connectionString, s, 'regions')).toEqual(['regions_legacy_new']);
+        expect((await planFor(project, true)).operations).toEqual([]);
+        expect((await project.drift()).items).toEqual([]);
+      } finally {
+        await project.cleanup();
+      }
+    }
+  });
+});
