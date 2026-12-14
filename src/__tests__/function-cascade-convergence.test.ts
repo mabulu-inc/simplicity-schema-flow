@@ -134,9 +134,21 @@ describe('function CASCADE convergence + undeclared dependents (issue #62)', () 
   });
 
   it('blocks the change without --allow-destructive and does not touch the function or its dependents', async () => {
-    const logger = createLogger({ verbose: false, quiet: true, json: false, stdout: () => {}, stderr: () => {} });
+    const warnings: string[] = [];
+    const logger = createLogger({
+      verbose: false,
+      quiet: false,
+      json: false,
+      stderr: (m) => warnings.push(m),
+      stdout: () => {},
+      color: false,
+    });
 
     await runPipeline(baseConfig(tmpDir, pgSchema, false), logger);
+
+    // The run says the function was left on its old shape, and why (#90).
+    const held = warnings.find((w) => w.includes('current_user_id') && w.includes('v_undeclared'));
+    expect(held).toContain('does not match the schema');
 
     const client = await getPool(DATABASE_URL).connect();
     try {

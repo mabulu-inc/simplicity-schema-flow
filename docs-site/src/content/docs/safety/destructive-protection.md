@@ -15,7 +15,10 @@ These operations are **blocked by default** and require `--allow-destructive`. W
 - `drop_unique_constraint` -- dropping unique constraints
 - `drop_exclusion_constraint` -- dropping exclusion constraints
 - `replace_primary_key` / `drop_primary_key` -- changing a primary key's columns, or removing it
-- `drop_function` -- dropping a function to recreate it with a changed return type
+- `drop_function` -- dropping a function the schema no longer declares, or
+  re-creating one with a changed return type when the `CASCADE` would remove
+  something the schema does not declare. See
+  [Return-type changes](/simplicity-schema-flow/schema/functions/#return-type-changes).
 - `drop_view` -- dropping views
 - `drop_materialized_view` -- dropping materialized views
 - `drop_extension` -- dropping extensions

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Changing a function's return type now applies without `--allow-destructive`
+  (and in `--stage before-deploy`). Before, the run held the change back, left
+  the old function in place and reported nothing wrong, so code expecting the
+  new return type failed against the database. The function is dropped and
+  re-created in the same run, and the policies and views that depend on it are
+  rebuilt. The change is still held back when the drop would remove a view or
+  policy that the schema does not declare. In that case the run now says the
+  function kept its old return type and names the object in the way.
+- Policies that depend on a function and are declared in the schema are now
+  recognized as declared. Before, re-creating the function warned that each of
+  them would be lost, even though the run rebuilt them.
+- `drift --apply` now rebuilds the policies and views that a function re-create
+  removes, the same way a migration does.
+
 ## [0.26.2] - 2026-12-14
 
 ### Changed

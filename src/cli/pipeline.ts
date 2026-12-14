@@ -138,7 +138,7 @@ export async function runPipeline(
   //     the post-apply DB, re-apply to recreate them, and warn on any residual
   //     so a single `run` converges instead of silently leaving drift. (#62)
   if (!config.dryRun && !validateOnly && shouldMigrate && desired) {
-    await convergeAfterApply(config, logger, desired, result.executedOperations);
+    await convergeAfterApply(config, logger, desired, result.executedOperations, blocked);
   }
 
   // Schema files are recorded inside execute() (after the apply, before
@@ -166,14 +166,12 @@ async function planAgainstDatabase(
   }
 
   const actual = await introspectDatabase(config, logger);
-  const { operations, blocked, unmanaged } = buildPlan(desired, actual, {
+  const plan = buildPlan(desired, actual, {
     allowDestructive: config.allowDestructive,
     pgSchema: config.pgSchema,
   });
-
-  for (const op of blocked) {
-    logger.warn(`Blocked (destructive): ${op.type} ${op.objectName} — ${destructiveHint(config.stage)}`);
-  }
+  const { unmanaged } = plan;
+  const { operations, blocked } = await holdLossyFunctionRecreates(config, logger, plan, desired);
 
   // Never silent: a seed edit an insert-only table won't apply is named (#85).
   // filterUnchangedSeeds emptied the seeds of every table that already
@@ -207,14 +205,6 @@ async function planAgainstDatabase(
   // skip this line to avoid two redundant "Plan:" headers.
   if (!config.dryRun) {
     logger.info(`Plan: ${operations.length} operations (${blocked.length} blocked)`);
-  }
-
-  // Surface what a planned `DROP FUNCTION … CASCADE` will take out before it
-  // runs — declared dependents are recreated by the convergence re-plan, but
-  // undeclared ones (an ad-hoc view/policy a consumer created) would be lost
-  // silently. Warn so that's an explicit signal, not silent drift. (#62)
-  if (operations.some((op) => op.type === 'drop_function')) {
-    await warnCascadeFunctionDrops(config, logger, operations, desired);
   }
 
   return { operations, blocked };
@@ -282,48 +272,75 @@ async function introspectDatabase(config: SimplicitySchemaConfig, logger: Logger
 }
 
 /**
- * Warn about objects a planned `DROP FUNCTION … CASCADE` will drop. Declared
- * dependents (in YAML) are logged at debug — the convergence re-plan recreates
- * them. Anything not in the declared set is a hard warning: CASCADE will drop
- * it and nothing will bring it back.
+ * Settle what a planned `DROP FUNCTION … CASCADE` (a return-type change) may
+ * take out, and log every blocked operation. Declared dependents are rebuilt
+ * by the convergence re-plan, so they cost nothing. An undeclared dependent
+ * would be lost for good, which makes that recreate destructive: without
+ * --allow-destructive the drop and its create are held back, and the run says
+ * the function stays on its old shape; with it, the loss is warned about.
  */
-async function warnCascadeFunctionDrops(
+export async function holdLossyFunctionRecreates(
   config: SimplicitySchemaConfig,
   logger: Logger,
-  operations: Operation[],
+  plan: { operations: Operation[]; blocked: Operation[] },
   desired: DesiredState,
-): Promise<void> {
-  const dropFns = operations.filter((op) => op.type === 'drop_function');
-  if (dropFns.length === 0) return;
+): Promise<{ operations: Operation[]; blocked: Operation[] }> {
+  const hint = destructiveHint(config.stage);
+  const held = new Set<string>();
+  const recreates = plan.operations.filter((op) => op.type === 'drop_function');
 
-  const declaredViews = new Set<string>([
-    ...desired.views.map((v) => v.name),
-    ...desired.materializedViews.map((v) => v.name),
-  ]);
-  const declaredPolicies = new Set<string>(desired.tables.flatMap((t) => (t.policies ?? []).map((p) => p.name)));
+  if (recreates.length > 0) {
+    const declaredViews = new Set<string>([
+      ...desired.views.map((v) => v.name),
+      ...desired.materializedViews.map((v) => v.name),
+    ]);
+    const declaredPolicies = new Set<string>(
+      desired.tables.flatMap((t) => (t.policies ?? []).map((p) => `${t.table}.${p.name}`)),
+    );
 
-  const client = await acquireClient(config.connectionString, { pgSchema: config.pgSchema });
-  try {
-    for (const op of dropFns) {
-      const dependents = await getFunctionDependents(client, config.pgSchema, op.objectName);
-      for (const dep of dependents) {
-        const isDeclared =
-          ((dep.type === 'view' || dep.type === 'materialized view') && declaredViews.has(dep.name)) ||
-          (dep.type === 'policy' && declaredPolicies.has(dep.name));
-        if (isDeclared) {
-          logger.debug(
-            `CASCADE drop of function ${op.objectName} will drop declared ${dep.type} ${dep.identity} — it will be recreated`,
-          );
+    const client = await acquireClient(config.connectionString, { pgSchema: config.pgSchema });
+    try {
+      for (const op of recreates) {
+        const undeclared: string[] = [];
+        for (const dep of await getFunctionDependents(client, config.pgSchema, op.objectName)) {
+          const isDeclared =
+            ((dep.type === 'view' || dep.type === 'materialized view') && declaredViews.has(dep.name)) ||
+            (dep.type === 'policy' && declaredPolicies.has(`${dep.table}.${dep.name}`));
+          if (isDeclared) {
+            logger.debug(
+              `CASCADE drop of function ${op.objectName} will drop declared ${dep.type} ${dep.identity} — it will be recreated`,
+            );
+          } else {
+            undeclared.push(`${dep.type} ${dep.identity}`);
+          }
+        }
+        if (undeclared.length === 0) continue;
+        if (config.allowDestructive) {
+          for (const dep of undeclared) {
+            logger.warn(
+              `CASCADE drop of function ${op.objectName} will drop ${dep}, which is not declared in the schema — it will be lost and not recreated`,
+            );
+          }
         } else {
+          held.add(op.objectName);
           logger.warn(
-            `CASCADE drop of function ${op.objectName} will drop ${dep.type} ${dep.identity}, which is not declared in the schema — it will be lost and not recreated`,
+            `Blocked (destructive): function ${op.objectName} keeps its old return type, so the database does not match the schema. ` +
+              `Changing it drops ${undeclared.join(', ')} by CASCADE, which the schema does not declare — ${hint}`,
           );
         }
       }
+    } finally {
+      client.release();
     }
-  } finally {
-    client.release();
   }
+
+  const isHeld = (op: Operation) =>
+    held.has(op.objectName) && (op.type === 'drop_function' || op.type === 'create_function');
+  const blocked = [...plan.blocked, ...plan.operations.filter(isHeld)];
+  for (const op of plan.blocked) {
+    logger.warn(`Blocked (destructive): ${op.type} ${op.objectName} — ${hint}`);
+  }
+  return { operations: plan.operations.filter((op) => !isHeld(op)), blocked };
 }
 
 /**
@@ -331,19 +348,24 @@ async function warnCascadeFunctionDrops(
  * declared dependents the snapshot-based plan couldn't recreate get rebuilt in
  * the same `run`. Warn on any residual operations that still don't converge.
  */
-async function convergeAfterApply(
+export async function convergeAfterApply(
   config: SimplicitySchemaConfig,
   logger: Logger,
   desired: DesiredState,
   executedOperations: Operation[],
+  blocked: Operation[],
 ): Promise<void> {
-  // Only the wide destructive case needs this — keep ordinary applies untouched.
+  // Only a CASCADE drop needs this — keep ordinary applies untouched.
   if (!executedOperations.some((op) => op.type === 'drop_function')) return;
 
+  // What the run held back stays held back here too.
+  const heldKeys = new Set(blocked.map((op) => `${op.type}:${op.objectName}`));
   const replan = async (): Promise<Operation[]> => {
     const actual = await introspectDatabase(config, logger);
-    return buildPlan(desired, actual, { allowDestructive: config.allowDestructive, pgSchema: config.pgSchema })
-      .operations;
+    return buildPlan(desired, actual, {
+      allowDestructive: config.allowDestructive,
+      pgSchema: config.pgSchema,
+    }).operations.filter((op) => !heldKeys.has(`${op.type}:${op.objectName}`));
   };
 
   let residual = await replan();

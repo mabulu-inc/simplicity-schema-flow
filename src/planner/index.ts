@@ -307,7 +307,7 @@ export function buildPlan(desired: DesiredState, liveState: ActualState, options
   allOps.push(...diffRoles(desired.roles, actual.roles));
 
   // Diff functions
-  allOps.push(...diffFunctions(desired.functions, actual.functions, pgSchema, allowDestructive));
+  allOps.push(...diffFunctions(desired.functions, actual.functions, pgSchema));
 
   // Diff tables (without FKs first)
   allOps.push(...diffTables(desired.tables, actual.tables, pgSchema, actual.sequenceGrants));
@@ -888,12 +888,7 @@ export function functionSetsEqual(a?: Record<string, string>, b?: Record<string,
   return canonicalizeFunctionSet(a) === canonicalizeFunctionSet(b);
 }
 
-function diffFunctions(
-  desired: FunctionSchema[],
-  actual: Map<string, FunctionSchema>,
-  pgSchema: string,
-  allowDestructive: boolean,
-): Operation[] {
+function diffFunctions(desired: FunctionSchema[], actual: Map<string, FunctionSchema>, pgSchema: string): Operation[] {
   const ops: Operation[] = [];
 
   for (const fn of desired) {
@@ -913,11 +908,13 @@ function diffFunctions(
     const existing = actual.get(fn.name);
 
     // A return-type change can't go through CREATE OR REPLACE — plan a
-    // CASCADE drop (which also clears dependent policies/views; those declared
-    // in YAML are recreated by the post-apply convergence re-plan) followed by
-    // a fresh create. The drop is destructive, so without --allow-destructive
-    // we emit only the (blocked) drop and skip the create — otherwise the
-    // CREATE OR REPLACE would run and fail 42P13.
+    // CASCADE drop followed by a fresh create. The drop is not destructive, as a
+    // function holds no data, the create rebuilds it in the same plan, and the
+    // post-apply convergence re-plan rebuilds the declared policies/views the
+    // CASCADE removed. Holding it back would only leave the database on the
+    // old shape while new code ships against the new one (#90). A CASCADE
+    // that would take out an undeclared dependent is held back by the
+    // pipeline, which can see dependents; the planner cannot.
     if (existing && functionReturnTypeChanged(fn, existing)) {
       const dropArgTypes = (existing.args || []).map((a) => a.type).join(', ');
       ops.push({
@@ -925,9 +922,8 @@ function diffFunctions(
         phase: 4,
         objectName: fn.name,
         sql: `DROP FUNCTION IF EXISTS "${pgSchema}"."${fn.name}"(${dropArgTypes}) CASCADE`,
-        destructive: true,
+        destructive: false,
       });
-      if (!allowDestructive) continue;
     }
 
     const needsUpdate = !existing || functionNeedsUpdate(fn, existing);
@@ -994,7 +990,7 @@ function diffFunctions(
   // can never appear here. Matched by name (the model's identity) — a return-type
   // or body change on a *declared* function is handled above, so it never reaches
   // this path. The DROP carries the live arg-type signature so it's overload-safe.
-  // No CASCADE: unlike the return-type drop (which recreates dependents), this
+  // No CASCADE: unlike the return-type drop (which recreates the function), this
   // removes for good, so it must fail loudly if something still depends on it
   // rather than silently cascade a live dependent away. Destructive → gated
   // behind --allow-destructive.

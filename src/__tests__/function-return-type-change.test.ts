@@ -53,11 +53,11 @@ afterAll(async () => {
 });
 
 describe('function return-type change → DROP+CREATE (issue #62)', () => {
-  it('blocks the change (drop only, no doomed create) without --allow-destructive', async () => {
-    await client.query(`CREATE FUNCTION "${TEST_SCHEMA}".rt_blocked() RETURNS integer LANGUAGE sql AS 'SELECT 1'`);
+  it('plans the drop and the create without --allow-destructive (#90)', async () => {
+    await client.query(`CREATE FUNCTION "${TEST_SCHEMA}".rt_ungated() RETURNS integer LANGUAGE sql AS 'SELECT 1'`);
 
     const desired = parseFunction(`
-name: rt_blocked
+name: rt_ungated
 language: sql
 returns: bigint
 body: 'SELECT 1::bigint'
@@ -68,10 +68,11 @@ body: 'SELECT 1::bigint'
       allowDestructive: false,
     });
 
-    // The drop is destructive → blocked. The create must NOT be attempted,
-    // since CREATE OR REPLACE can't change a return type (it would fail 42P13).
-    expect(plan.blocked.some((o) => o.type === 'drop_function')).toBe(true);
-    expect(plan.operations.some((o) => o.type === 'create_function' && o.objectName === 'rt_blocked')).toBe(false);
+    // A function holds no data and is rebuilt in the same plan, so the
+    // drop is not destructive and is never held back on its own.
+    expect(plan.blocked).toEqual([]);
+    expect(plan.operations.some((o) => o.type === 'drop_function' && o.objectName === 'rt_ungated')).toBe(true);
+    expect(plan.operations.some((o) => o.type === 'create_function' && o.objectName === 'rt_ungated')).toBe(true);
   });
 
   it('emits drop_function CASCADE then create_function with --allow-destructive, and converges', async () => {

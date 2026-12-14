@@ -264,8 +264,10 @@ function parseArgList(arglist: string): FunctionArg[] {
 export interface FunctionDependent {
   /** pg_identify_object type, e.g. 'view', 'materialized view', 'policy', 'function'. */
   type: string;
-  /** pg_identify_object short name (view/policy name, etc.). */
+  /** The object's own name: a view's name, a policy's name. */
   name: string;
+  /** For a policy, the table it is on: policy names are unique only per table. */
+  table: string | null;
   /** pg_identify_object fully-qualified identity, for display. */
   identity: string;
 }
@@ -283,9 +285,13 @@ export async function getFunctionDependents(
   fnName: string,
 ): Promise<FunctionDependent[]> {
   const result = await client.query(
-    `SELECT DISTINCT obj.type AS type, obj.name AS name, obj.identity AS identity
-     FROM pg_catalog.pg_depend d,
-       LATERAL pg_catalog.pg_identify_object(d.classid, d.objid, d.objsubid) AS obj
+    // pg_identify_object leaves name NULL for a policy, so take it from pg_policy.
+    `SELECT DISTINCT obj.type AS type, COALESCE(obj.name, pol.polname) AS name,
+            pol_table.relname AS table, obj.identity AS identity
+     FROM pg_catalog.pg_depend d
+       CROSS JOIN LATERAL pg_catalog.pg_identify_object(d.classid, d.objid, d.objsubid) AS obj
+       LEFT JOIN pg_catalog.pg_policy pol ON d.classid = 'pg_policy'::regclass AND pol.oid = d.objid
+       LEFT JOIN pg_catalog.pg_class pol_table ON pol_table.oid = pol.polrelid
      WHERE d.refclassid = 'pg_proc'::regclass
        AND d.deptype IN ('n', 'a')
        AND d.refobjid IN (
@@ -299,6 +305,7 @@ export async function getFunctionDependents(
   return result.rows.map((r: Record<string, unknown>) => ({
     type: r.type as string,
     name: r.name as string,
+    table: (r.table as string | null) ?? null,
     identity: r.identity as string,
   }));
 }

@@ -7,7 +7,16 @@
 import { parseArgs } from './args.js';
 import { getHelpText, getVersionText, getCommandHelpText } from './help.js';
 import { changeSuffix, reportMigrationResult, type VerbosityMode } from './report.js';
-import { runPipeline, initProject, getStatus, runBaseline, buildDesiredAndActual, getPlan } from './pipeline.js';
+import {
+  runPipeline,
+  initProject,
+  getStatus,
+  runBaseline,
+  buildDesiredAndActual,
+  getPlan,
+  holdLossyFunctionRecreates,
+  convergeAfterApply,
+} from './pipeline.js';
 import { resolveConfig, destructiveHint, STAGES } from '../core/config.js';
 import { createLogger } from '../core/logger.js';
 import { testConnection, closePool, acquireClient } from '../core/db.js';
@@ -214,16 +223,12 @@ async function main(): Promise<void> {
 
         // --apply: generate fix operations and execute them
         if (parsed.apply && report.items.length > 0) {
-          const plan = buildPlan(desired, actual, {
-            allowDestructive: config.allowDestructive,
-            pgSchema: config.pgSchema,
-          });
-
-          if (plan.blocked.length > 0) {
-            for (const op of plan.blocked) {
-              logger.warn(`Blocked (destructive): ${op.type} ${op.objectName} — ${destructiveHint(config.stage)}`);
-            }
-          }
+          const plan = await holdLossyFunctionRecreates(
+            config,
+            logger,
+            buildPlan(desired, actual, { allowDestructive: config.allowDestructive, pgSchema: config.pgSchema }),
+            desired,
+          );
 
           if (plan.operations.length > 0) {
             const result = await execute({
@@ -236,6 +241,9 @@ async function main(): Promise<void> {
               logger,
             });
             result.blockedOperations = plan.blocked;
+            if (!config.dryRun) {
+              await convergeAfterApply(config, logger, desired, result.executedOperations, plan.blocked);
+            }
             if (config.json) {
               console.log(JSON.stringify(result, null, 2));
             } else {
