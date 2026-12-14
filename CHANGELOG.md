@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Now depends on `glob` 15 (previously 14), which finds migration files about a
+  third faster. Nothing changes in how files are matched. Development tooling
+  and the documentation site are updated to current versions.
+
 ## [0.26.1] - 2026-11-04
 
 ### Fixed
