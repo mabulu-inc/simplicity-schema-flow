@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `drift` no longer reports a single-column unique constraint twice, as both
+  missing from the database and missing from the schema, when the schema
+  declares it under `indexes:` with `as_constraint: true` and the database
+  already has it under that name. A unique constraint now reads the same
+  whether the schema declares it on the column or under `indexes:`. `drift`
+  also now reports a column-level `unique: true` whose constraint the database
+  holds under a name other than the default. A missing or undeclared unique
+  constraint is reported under its constraint name.
 - Changing a function's return type now applies without `--allow-destructive`
   (and in `--stage before-deploy`). Before, the run held the change back, left
   the old function in place and reported nothing wrong, so code expecting the

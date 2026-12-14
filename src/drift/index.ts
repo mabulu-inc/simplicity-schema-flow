@@ -24,6 +24,7 @@ import {
   resolveSeedMatchColumns,
   serialSequenceWidth,
 } from '../planner/index.js';
+import { isColumnLevelUnique } from '../introspect/index.js';
 import type {
   TableSchema,
   ColumnDef,
@@ -403,13 +404,18 @@ function driftTables(desired: TableSchema[], actual: Map<string, TableSchema>): 
     } else {
       items.push(...driftPrimaryKey(dt.table, dt, at));
       items.push(...driftStorageParameters(dt, at));
-      items.push(...driftColumns(dt.table, dt.columns, at.columns));
+      // Introspection folds a plain single-column UNIQUE constraint into its
+      // column, so fold the desired side by the same rule before comparing:
+      // the `indexes:` and column-level forms of one constraint must compare
+      // equal (issue #91).
+      const folded = foldColumnLevelUniques(dt);
+      items.push(...driftColumns(dt.table, folded.columns, at.columns));
       items.push(...driftForeignKeys(dt.table, dt.columns, at.columns));
       items.push(...driftCompositeForeignKeys(dt.table, dt.foreign_keys || [], at.foreign_keys || []));
       // driftIndexes covers both plain unique indexes and constraint-backed
       // ones (`as_constraint: true`). No separate driftUniqueConstraints —
       // the unification happens at the data-model level.
-      items.push(...driftIndexes(dt.table, dt.indexes || [], at.indexes || [], dt.columns));
+      items.push(...driftIndexes(dt.table, folded.indexes, at.indexes || [], folded.columns));
       items.push(...driftChecks(dt.table, dt.checks || [], at.checks || []));
       items.push(
         ...driftExclusionConstraints(dt.table, dt.exclusion_constraints || [], at.exclusion_constraints || []),
@@ -610,28 +616,29 @@ function driftColumns(table: string, desired: ColumnDef[], actual: ColumnDef[]):
           detail: `sequence type: expected ${dSeqWidth}, actual ${ac.sequence_type}`,
         });
       }
-      // Unique constraint name
-      if (dc.unique_name && dc.unique_name !== ac.unique_name) {
+      // Unique, and when both sides have it, under which name
+      const dUnique = !!dc.unique;
+      const aUnique = !!ac.unique;
+      const defaultUniqueName = `${table}_${dc.name}_key`;
+      const dUniqueName = dc.unique_name ?? defaultUniqueName;
+      const aUniqueName = ac.unique_name ?? defaultUniqueName;
+      if (dUnique && aUnique && dUniqueName !== aUniqueName) {
         items.push({
           type: 'constraint',
           object: `${table}.${dc.name}`,
           status: 'different',
-          expected: dc.unique_name,
-          actual: ac.unique_name ?? '(default)',
-          detail: `unique_name differs: expected ${dc.unique_name}, actual ${ac.unique_name ?? '(default)'}`,
+          expected: dUniqueName,
+          actual: aUniqueName,
+          detail: `unique_name differs: expected ${dUniqueName}, actual ${aUniqueName}`,
         });
-      }
-      // Unique
-      const dUnique = !!dc.unique;
-      const aUnique = !!ac.unique;
-      if (dUnique !== aUnique) {
+      } else if (dUnique !== aUnique) {
         items.push({
           type: 'constraint',
-          object: `${table}.${dc.name}`,
+          object: `${table}.${dUnique ? dUniqueName : aUniqueName}`,
           status: dUnique ? 'missing_in_db' : 'missing_in_yaml',
           expected: dUnique ? 'unique' : 'not unique',
           actual: aUnique ? 'unique' : 'not unique',
-          detail: `unique: expected ${dUnique}, actual ${aUnique}`,
+          detail: `unique on ${dc.name}: expected ${dUnique}, actual ${aUnique}`,
         });
       }
       // Generated column expression
@@ -657,6 +664,27 @@ function driftColumns(table: string, desired: ColumnDef[], actual: ColumnDef[]):
     }
   }
   return items;
+}
+
+/**
+ * The table's columns and indexes with every `indexes:` entry that a column's
+ * `unique` can express folded into that column, mirroring introspection. An
+ * entry stays in `indexes` when its column already declares `unique` itself.
+ */
+function foldColumnLevelUniques(dt: TableSchema): { columns: ColumnDef[]; indexes: IndexDef[] } {
+  const columns = dt.columns.map((c) => ({ ...c }));
+  const indexes: IndexDef[] = [];
+  for (const idx of dt.indexes ?? []) {
+    const col = isColumnLevelUnique(idx) ? columns.find((c) => c.name === idx.columns[0]) : undefined;
+    if (col && !col.unique) {
+      col.unique = true;
+      const name = idx.name || defaultIndexName(dt.table, idx);
+      if (name !== `${dt.table}_${col.name}_key`) col.unique_name = name;
+      continue;
+    }
+    indexes.push(idx);
+  }
+  return { columns, indexes };
 }
 
 function driftIndexes(table: string, desired: IndexDef[], actual: IndexDef[], columns: ColumnDef[]): DriftItem[] {

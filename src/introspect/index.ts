@@ -481,6 +481,25 @@ export async function getExistingRoles(client: Client): Promise<RoleSchema[]> {
   });
 }
 
+/**
+ * Whether a unique index is one that `columns[].unique` can express: a plain
+ * single-column UNIQUE constraint with no option that only `indexes:` can
+ * carry. Introspection folds these into the column, so anything comparing
+ * against introspected state must fold the desired side by the same rule.
+ */
+export function isColumnLevelUnique(idx: IndexDef): boolean {
+  return (
+    !!idx.unique &&
+    !!idx.as_constraint &&
+    idx.columns.length === 1 &&
+    typeof idx.columns[0] === 'string' &&
+    !idx.nulls_not_distinct &&
+    !idx.deferrable &&
+    !idx.comment &&
+    !idx.include
+  );
+}
+
 /** Introspect a single table, returning a TableSchema-compatible structure. */
 export async function introspectTable(client: Client, tableName: string, schema: string): Promise<TableSchema> {
   const columns = await getColumns(client, tableName, schema);
@@ -555,16 +574,7 @@ export async function introspectTable(client: Client, tableName: string, schema:
   // those can't be represented column-level.
   const indexesAfterColumnMerge: IndexDef[] = [];
   for (const idx of indexes) {
-    const isVanillaSingleColUnique =
-      idx.unique &&
-      idx.as_constraint &&
-      idx.columns.length === 1 &&
-      typeof idx.columns[0] === 'string' &&
-      !idx.nulls_not_distinct &&
-      !idx.deferrable &&
-      !idx.comment &&
-      !idx.include;
-    if (isVanillaSingleColUnique) {
+    if (isColumnLevelUnique(idx)) {
       const colName = idx.columns[0] as string;
       const col = columns.find((c) => c.name === colName);
       if (col && idx.name) {
