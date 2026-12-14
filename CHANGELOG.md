@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.3] - 2026-12-14
+
 ### Fixed
 
 - Narrowing a table grant so a role no longer has `INSERT`, `UPDATE` or `ALL`,
@@ -779,7 +781,8 @@ existing function`. The drop is gated behind `--allow-destructive` (the
   coupling to any app's identity model, while keeping the common case
   param-free. Unknown or unset params fail with a clear error.
 
-[Unreleased]: https://github.com/mabulu-inc/simplicity-schema-flow/compare/v0.26.2...HEAD
+[Unreleased]: https://github.com/mabulu-inc/simplicity-schema-flow/compare/v0.26.3...HEAD
+[0.26.3]: https://github.com/mabulu-inc/simplicity-schema-flow/compare/v0.26.2...v0.26.3
 [0.26.2]: https://github.com/mabulu-inc/simplicity-schema-flow/compare/v0.26.1...v0.26.2
 [0.26.1]: https://github.com/mabulu-inc/simplicity-schema-flow/compare/v0.26.0...v0.26.1
 [0.26.0]: https://github.com/mabulu-inc/simplicity-schema-flow/compare/v0.25.0...v0.26.0
