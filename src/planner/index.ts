@@ -1642,12 +1642,10 @@ function alterTableOps(
   ops.push(...diffGrants(desired.table, desired.grants || [], existing.grants || [], pgSchema));
 
   // Sequence grants are auto-derived from table grants for serial/bigserial
-  // columns. The introspector pulls existing sequence ACLs into
-  // `sequenceGrants` (when supplied) so this diff suppresses repeats when
-  // the live ACL already carries USAGE+SELECT for the role.
-  if (desired.grants) {
-    ops.push(...createSequenceGrantOps(desired.table, desired.columns, desired.grants, pgSchema, sequenceGrants));
-  }
+  // columns, and diffed against the live sequence ACLs the same way table
+  // grants are: a role keeps USAGE+SELECT only while a table grant gives it
+  // a reason to, so narrowing or removing the grant revokes it.
+  ops.push(...createSequenceGrantOps(desired.table, desired.columns, desired.grants || [], pgSchema, sequenceGrants));
 
   // Comment
   if (desired.comment && desired.comment !== existing.comment) {
@@ -3259,6 +3257,7 @@ function createRevokeOp(table: string, grant: GrantDef, pgSchema: string): Opera
 
 const SERIAL_TYPES = new Set(['serial', 'bigserial', 'smallserial']);
 const SEQUENCE_NEEDING_PRIVILEGES = new Set(['INSERT', 'UPDATE', 'ALL', 'ALL PRIVILEGES']);
+const SEQUENCE_GRANTED_PRIVILEGES = new Set(['USAGE', 'SELECT']);
 
 function createSequenceGrantOps(
   table: string,
@@ -3270,32 +3269,44 @@ function createSequenceGrantOps(
   const serialCols = columns.filter((c) => SERIAL_TYPES.has(c.type.toLowerCase()));
   if (serialCols.length === 0) return [];
 
-  // Tables commonly declare multiple grant blocks for the same role to
-  // mix column-qualified and table-level privileges; both blocks expand
-  // to the same per-sequence GRANT, which Postgres treats as identical.
-  // Dedupe keyed on (sequence, role) to keep the plan one-op-per-effect.
-  const seen = new Set<string>();
-  const ops: Operation[] = [];
-
+  // A role needs the sequence when any of its grant blocks on the table
+  // carries a write privilege. Several blocks for one role collapse to one
+  // reason, so removing one of them does not revoke while another remains.
+  const needers = new Set<string>();
   for (const grant of grants) {
-    const needsSequence = grant.privileges.some((p) => SEQUENCE_NEEDING_PRIVILEGES.has(p.toUpperCase()));
-    if (!needsSequence) continue;
+    if (grant.privileges.some((p) => SEQUENCE_NEEDING_PRIVILEGES.has(p.toUpperCase()))) needers.add(grant.to);
+  }
 
-    for (const col of serialCols) {
-      const seqName = `${table}_${col.name}_seq`;
-      const key = `${seqName}.${grant.to}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
+  const ops: Operation[] = [];
+  for (const col of serialCols) {
+    const seqName = `${table}_${col.name}_seq`;
+    const live = existingSequenceGrants?.get(seqName);
 
-      const live = existingSequenceGrants?.get(seqName)?.get(grant.to);
-      if (live && live.has('USAGE') && live.has('SELECT')) continue;
-
+    for (const role of needers) {
+      const held = live?.get(role);
+      if (held && held.has('USAGE') && held.has('SELECT')) continue;
       ops.push({
         type: 'grant_sequence',
         phase: 13,
-        objectName: key,
-        sql: `GRANT USAGE, SELECT ON SEQUENCE "${pgSchema}"."${seqName}" TO "${grant.to}"`,
+        objectName: `${seqName}.${role}`,
+        sql: `GRANT USAGE, SELECT ON SEQUENCE "${pgSchema}"."${seqName}" TO "${role}"`,
         destructive: false,
+      });
+    }
+
+    // Like table grants, any privilege on the sequence that the declared
+    // grants do not account for is revoked — including from roles the YAML
+    // never names. The owner's own ACL entry is excluded at introspection.
+    for (const [role, held] of live ?? []) {
+      const wanted = needers.has(role) ? SEQUENCE_GRANTED_PRIVILEGES : new Set<string>();
+      const toRevoke = [...held].filter((p) => !wanted.has(p)).sort();
+      if (toRevoke.length === 0) continue;
+      ops.push({
+        type: 'revoke_sequence',
+        phase: 13,
+        objectName: `${seqName}.${role}`,
+        sql: `REVOKE ${toRevoke.join(', ')} ON SEQUENCE "${pgSchema}"."${seqName}" FROM "${role}"`,
+        destructive: true,
       });
     }
   }

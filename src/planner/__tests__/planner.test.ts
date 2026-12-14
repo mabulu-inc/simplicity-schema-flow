@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { buildPlan, functionSetsEqual, type DesiredState, type ActualState } from '../index.js';
+import type { TableSchema } from '../../schema/types.js';
 
 // ─── Helpers ───────────────────────────────────────────────────
 
@@ -2641,6 +2642,89 @@ describe('Planner', () => {
       expect(ops).toHaveLength(1);
       expect(ops[0].sql).toContain('"app_user"');
       expect(ops[0].sql).toContain('items_id_seq');
+    });
+
+    describe('revokes (#89)', () => {
+      const items = (grants?: TableSchema['grants']): TableSchema => ({
+        table: 'items',
+        columns: [{ name: 'id', type: 'serial', primary_key: true }],
+        ...(grants ? { grants } : {}),
+      });
+
+      function planFrom(
+        desiredGrants: TableSchema['grants'],
+        existingGrants: TableSchema['grants'],
+        liveSeq: Record<string, string[]>,
+      ) {
+        const desired = emptyDesired();
+        desired.tables = [items(desiredGrants)];
+        const actual = emptyActual();
+        actual.tables.set('items', items(existingGrants));
+        actual.sequenceGrants = new Map([
+          ['items_id_seq', new Map(Object.entries(liveSeq).map(([role, privs]) => [role, new Set(privs)]))],
+        ]);
+        return buildPlan(desired, actual, { allowDestructive: true }).operations;
+      }
+
+      it('revokes the sequence privilege when a write grant narrows to read-only', () => {
+        const ops = planFrom(
+          [{ to: 'app_user', privileges: ['SELECT'] }],
+          [{ to: 'app_user', privileges: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'] }],
+          { app_user: ['USAGE', 'SELECT'] },
+        );
+        const revokes = findOps(ops, 'revoke_sequence');
+        expect(revokes).toHaveLength(1);
+        expect(revokes[0].sql).toBe('REVOKE SELECT, USAGE ON SEQUENCE "public"."items_id_seq" FROM "app_user"');
+        expect(revokes[0].destructive).toBe(true);
+        expect(revokes[0].phase).toBe(13);
+      });
+
+      it('revokes the sequence privilege when the grant block is removed', () => {
+        const ops = planFrom(undefined, [{ to: 'app_user', privileges: ['INSERT'] }], {
+          app_user: ['USAGE', 'SELECT'],
+        });
+        expect(findOps(ops, 'revoke_sequence')).toHaveLength(1);
+      });
+
+      it('keeps the sequence privilege while another grant block still calls for it', () => {
+        const ops = planFrom(
+          [{ to: 'app_user', privileges: ['INSERT'], columns: ['id'] }],
+          [
+            { to: 'app_user', privileges: ['INSERT'], columns: ['id'] },
+            { to: 'app_user', privileges: ['UPDATE'] },
+          ],
+          { app_user: ['USAGE', 'SELECT'] },
+        );
+        expect(findOps(ops, 'revoke_sequence')).toHaveLength(0);
+        expect(findOps(ops, 'grant_sequence')).toHaveLength(0);
+      });
+
+      it('revokes sequence privileges held by a role no grant names', () => {
+        const ops = planFrom(
+          [{ to: 'app_user', privileges: ['INSERT'] }],
+          [{ to: 'app_user', privileges: ['INSERT'] }],
+          {
+            app_user: ['USAGE', 'SELECT'],
+            stranger: ['USAGE'],
+          },
+        );
+        const revokes = findOps(ops, 'revoke_sequence');
+        expect(revokes).toHaveLength(1);
+        expect(revokes[0].sql).toContain('FROM "stranger"');
+      });
+
+      it('revokes a sequence privilege beyond USAGE, SELECT from a role that needs the sequence', () => {
+        const ops = planFrom(
+          [{ to: 'app_user', privileges: ['INSERT'] }],
+          [{ to: 'app_user', privileges: ['INSERT'] }],
+          {
+            app_user: ['USAGE', 'SELECT', 'UPDATE'],
+          },
+        );
+        const revokes = findOps(ops, 'revoke_sequence');
+        expect(revokes).toHaveLength(1);
+        expect(revokes[0].sql).toBe('REVOKE UPDATE ON SEQUENCE "public"."items_id_seq" FROM "app_user"');
+      });
     });
   });
 

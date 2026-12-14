@@ -26,6 +26,9 @@ These operations are **blocked by default** and require `--allow-destructive`. W
 - `disable_force_rls` -- turning off `FORCE ROW LEVEL SECURITY`
 - `drop_policy` -- dropping RLS policies
 - `revoke_table` / `revoke_column` -- removing a table or column grant
+- `revoke_sequence` -- removing a serial column's sequence privilege once no table grant
+  calls for it. See
+  [Sequence grants for serial columns](/simplicity-schema-flow/schema/tables/#sequence-grants-for-serial-columns).
 - `revoke_membership` -- removing a role from a group
 - `drop_trigger` -- dropping triggers
 - A column type change whose cast can change values without an error, unless

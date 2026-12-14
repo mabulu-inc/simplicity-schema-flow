@@ -74,9 +74,10 @@ export async function getExistingTables(client: Client, schema: string): Promise
 export type SequenceGrantMap = Map<string, Map<string, Set<string>>>;
 
 /**
- * Aggregate existing sequence grants in a schema. Used so the planner can
- * suppress repeat GRANT ops when the privileges are already in place — GRANT
- * is idempotent in Postgres but the plan output gets noisy without this.
+ * Aggregate existing sequence grants in a schema, excluding the owner's own
+ * ACL entry (as table grants do). The planner diffs these against the
+ * sequence privileges the table grants call for: it skips GRANTs already in
+ * place and revokes privileges no table grant accounts for.
  */
 export async function getSequenceGrants(client: Client, schema: string): Promise<SequenceGrantMap> {
   const result = await client.query(
@@ -89,6 +90,7 @@ export async function getSequenceGrants(client: Client, schema: string): Promise
      WHERE c.relkind = 'S'
        AND n.nspname = $1
        AND ae.grantee <> 0
+       AND ae.grantor <> ae.grantee
      ORDER BY c.relname, role, ae.privilege_type`,
     [schema],
   );

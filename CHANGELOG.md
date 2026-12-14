@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Narrowing a table grant so a role no longer has `INSERT`, `UPDATE` or `ALL`,
+  or removing the grant, now revokes the role's privileges on the table's
+  serial-column sequences. Before, the sequence grant stayed in place and the
+  next plan was empty, so nothing reported it. The revoke is destructive and
+  applies in the after-deploy stage. A role that still has another grant block
+  calling for the sequence keeps it. As with table grants, sequence privileges
+  that no declared grant accounts for are revoked, including those held by
+  roles the schema doesn't name.
 - `drift` no longer reports a single-column unique constraint twice, as both
   missing from the database and missing from the schema, when the schema
   declares it under `indexes:` with `as_constraint: true` and the database

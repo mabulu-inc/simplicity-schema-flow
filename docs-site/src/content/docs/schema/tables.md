@@ -680,6 +680,12 @@ grants:
 
 The table-level grant subsumes any overlapping column-level privileges for the same role, so a no-change re-run is a no-op — the planner emits no GRANT or REVOKE.
 
+### Sequence grants for serial columns
+
+A role whose grant on the table includes `INSERT`, `UPDATE` or `ALL` also needs `USAGE, SELECT` on the sequences behind the table's `serial`, `bigserial` and `smallserial` columns. schema-flow grants those automatically; you don't declare them.
+
+The sequence privileges last only as long as a table grant calls for them. When a role's grants narrow to read-only, or the role's grant blocks are removed, the next plan revokes its privileges on the sequence. Like any privilege the table's grants don't account for, a privilege on the sequence held by a role the YAML never names is revoked too. The sequence's owner is never touched. These revokes are `revoke_sequence` operations and are [destructive](/simplicity-schema-flow/safety/destructive-protection/), so they apply in the after-deploy stage.
+
 ## Pre-migration checks
 
 ```yaml
