@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- `glob` now has a minimum of 15.0.20, so an install can no longer resolve to a
+  version affected by GHSA-ph72-6qx5-m2gq (`glob`) or GHSA-p9q2-3w37-w9wr
+  (`minimatch`, which `glob` brings in). Upgrading clears both advisories from
+  `pnpm audit`. schema-flow never used the `glob` option the first one is about,
+  and how it finds schema files is unchanged.
+
 ## [0.26.3] - 2026-12-14
 
 ### Fixed
