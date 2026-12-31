@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.5] - 2026-12-31
+
 ### Fixed
 
 - `contract` no longer tells you to run `backfill` without warning that it can
@@ -808,7 +810,8 @@ existing function`. The drop is gated behind `--allow-destructive` (the
   coupling to any app's identity model, while keeping the common case
   param-free. Unknown or unset params fail with a clear error.
 
-[Unreleased]: https://github.com/mabulu-inc/simplicity-schema-flow/compare/v0.26.4...HEAD
+[Unreleased]: https://github.com/mabulu-inc/simplicity-schema-flow/compare/v0.26.5...HEAD
+[0.26.5]: https://github.com/mabulu-inc/simplicity-schema-flow/compare/v0.26.4...v0.26.5
 [0.26.4]: https://github.com/mabulu-inc/simplicity-schema-flow/compare/v0.26.3...v0.26.4
 [0.26.3]: https://github.com/mabulu-inc/simplicity-schema-flow/compare/v0.26.2...v0.26.3
 [0.26.2]: https://github.com/mabulu-inc/simplicity-schema-flow/compare/v0.26.1...v0.26.2
