@@ -458,6 +458,14 @@ export async function checkBackfillComplete(client: pg.PoolClient, state: Expand
 
 // ─── Contract ───────────────────────────────────────────────────
 
+function divergedRowsAdvice(state: ExpandState): string {
+  return (
+    `Run \`schema-flow backfill\`, then re-run contract. But if the app already writes ${state.new_column} ` +
+    `and the expand has no \`reverse\`, compare the two columns first: ` +
+    `backfill would overwrite newer ${state.new_column} values with ones computed from ${state.old_column}.`
+  );
+}
+
 export interface ContractOptions {
   connectionString: string;
   tableName: string;
@@ -514,8 +522,8 @@ export async function runContract(options: ContractOptions): Promise<ContractRes
     if (rowsDiverged > 0 && !force) {
       throw new Error(
         `Cannot contract ${qualifiedTableName}.${newColumn}: ${rowsDiverged} row(s) still satisfy ` +
-          `\`${newColumn} IS DISTINCT FROM (${state.transform})\`. Run \`schema-flow backfill\` ` +
-          `to complete the migration, then re-run contract. Pass --force to drop anyway (DATA LOSS RISK).`,
+          `\`${newColumn} IS DISTINCT FROM (${state.transform})\`. ${divergedRowsAdvice(state)} ` +
+          `Pass --force to drop anyway (DATA LOSS RISK).`,
       );
     }
     if (rowsDiverged > 0 && force) {
@@ -664,7 +672,7 @@ export async function runContractAll(options: ContractAllOptions): Promise<Contr
     if (rowsDiverged > 0 && !force) {
       logger?.info(
         `Skipping ${state.table_name}.${state.new_column}: ${rowsDiverged} row(s) still diverge ` +
-          `from \`${state.transform}\` — run \`schema-flow backfill\` then re-run contract`,
+          `from \`${state.transform}\`. ${divergedRowsAdvice(state)}`,
       );
       skipped.push({ table: state.table_name, column: state.new_column, rowsDiverged });
       continue;

@@ -318,6 +318,55 @@ columns:
     expect(stillNullable.rows[2].middle_name_v2).toBe('Ann');
   });
 
+  it('(4b) rename recipe keeps values the app writes only to the new column', async () => {
+    ctx = await useTestProject(DATABASE_URL);
+    const oldColumns = `
+table: users
+columns:
+  - name: id
+    type: integer
+    primary_key: true
+    nullable: false
+  - name: middle_name
+    type: text
+`;
+    writeSchema(ctx.dir, { 'tables/users.yaml': oldColumns });
+    await runMigration(ctx);
+    await queryDb(ctx, `INSERT INTO "${ctx.schema}".users (id, middle_name) VALUES (1, 'Quincy')`);
+
+    writeSchema(ctx.dir, {
+      'tables/users.yaml': `${oldColumns}  - name: middle_name_v2
+    type: text
+    expand:
+      from: middle_name
+      transform: middle_name
+      reverse: middle_name_v2
+`,
+    });
+    await runMigration(ctx);
+
+    const target = {
+      connectionString: ctx.config.connectionString,
+      tableName: 'users',
+      newColumn: 'middle_name_v2',
+      pgSchema: ctx.schema,
+    };
+    await runBackfill({ ...target, transform: 'middle_name' });
+
+    // The app has cut over: it no longer knows the old column.
+    await queryDb(ctx, `UPDATE "${ctx.schema}".users SET middle_name_v2 = 'Quentin' WHERE id = 1`);
+    await queryDb(ctx, `INSERT INTO "${ctx.schema}".users (id, middle_name_v2) VALUES (2, 'Ann')`);
+
+    await runBackfill({ ...target, transform: 'middle_name' });
+    await runContract(target);
+
+    const { rows } = await queryDb(ctx, `SELECT id, middle_name_v2 FROM "${ctx.schema}".users ORDER BY id`);
+    expect(rows).toEqual([
+      { id: 1, middle_name_v2: 'Quentin' },
+      { id: 2, middle_name_v2: 'Ann' },
+    ]);
+  });
+
   it('(5) expand with reverse transform — bidirectional dual-write', async () => {
     ctx = await useTestProject(DATABASE_URL);
 

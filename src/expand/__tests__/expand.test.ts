@@ -334,6 +334,42 @@ describe('Expand/Contract', () => {
       ).rejects.toThrow(/row\(s\) still satisfy/);
     });
 
+    it('warns that backfill can overwrite newer values, wherever contract refuses rows', async () => {
+      const client = await getPool(DATABASE_URL).connect();
+      try {
+        const ops = planExpandColumn(
+          'users',
+          'email_lower',
+          'text',
+          { from: 'email', transform: 'lower(email)' },
+          testSchema,
+        );
+        for (const op of ops) await client.query(op.sql);
+        await recordExpandState(client, ops[1].expandMeta!);
+      } finally {
+        client.release();
+      }
+
+      const warning = /backfill would overwrite newer email_lower values/;
+      await expect(
+        runContract({
+          connectionString: DATABASE_URL,
+          tableName: 'users',
+          newColumn: 'email_lower',
+          pgSchema: testSchema,
+          logger,
+        }),
+      ).rejects.toThrow(warning);
+
+      const lines: string[] = [];
+      await runContractAll({
+        connectionString: DATABASE_URL,
+        pgSchema: testSchema,
+        logger: { ...logger, info: (line: string) => lines.push(line) } as typeof logger,
+      });
+      expect(lines.join('\n')).toMatch(warning);
+    });
+
     it('contract --force drops the old column even with diverged rows', async () => {
       const pool = getPool(DATABASE_URL);
       const client = await pool.connect();

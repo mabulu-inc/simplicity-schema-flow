@@ -98,6 +98,10 @@ public.users.email → email_lower: expanded — 1,234 row(s) remaining
 
 Deploy the app reading + writing the new column. Code that still writes the old column stays in sync via the trigger. Code that writes the new column directly is preserved — the trigger no longer clobbers explicit writes.
 
+:::caution
+Without `reverse`, a value written only to the new column leaves the old column out of date. Do not run `backfill` after that point: it recomputes the new column from the old one and overwrites the newer value. `contract` refuses such rows until you decide which column is right.
+:::
+
 ### Step 5: Contract
 
 Once backfill has completed:
@@ -110,7 +114,10 @@ npx @smplcty/schema-flow contract --allow-destructive
 
 ```
 ERROR: 1,234 row(s) still satisfy `email_lower IS DISTINCT FROM (lower(email))`.
-       Run `schema-flow backfill` to complete, then re-run contract.
+       Run `schema-flow backfill`, then re-run contract. But if the app already
+       writes email_lower and the expand has no `reverse`, compare the two
+       columns first: backfill would overwrite newer email_lower values with
+       ones computed from email.
 ```
 
 Bypass intentionally (rare — only when you accept losing source values for diverged rows):
@@ -141,7 +148,7 @@ The row is inserted automatically by `schema-flow run` when the dual-write trigg
 
 ## Example: zero-downtime column rename
 
-Identity transform — copy with no change. Works for nullable sources without infinite-looping or stranding rows.
+Identity transform — copy with no change. Works for nullable sources without infinite-looping or stranding rows. Always set `reverse` for a rename, so that a value the app writes only to the new column reaches the old one too.
 
 ```yaml
 - name: middle_name_v2
@@ -149,6 +156,7 @@ Identity transform — copy with no change. Works for nullable sources without i
   expand:
     from: middle_name
     transform: middle_name # identity → rename
+    reverse: middle_name_v2 # keeps the old column current after cutover
 ```
 
 Operator sequence:

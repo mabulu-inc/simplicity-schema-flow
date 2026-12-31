@@ -1026,7 +1026,7 @@ Zero-downtime column migrations for type changes, renames, or transforms:
 
 State tracked in `_smplcty_schema_flow.expand_state`. `expand-status` shows in-progress migrations along with the per-state row count still pending backfill.
 
-**Zero-downtime rename** is the canonical use of identity transform: `transform: <from>`. The trigger mirrors writes from old to new, the backfill copies existing rows, and contract drops the old column once everything matches. The `IS DISTINCT FROM` invariant makes nullable source columns work correctly. See README "Zero-downtime column rename" for the full operator recipe.
+**Zero-downtime rename** is the canonical use of identity transform: `transform: <from>` with `reverse: <new>`. The trigger mirrors writes both ways, the backfill copies existing rows, and contract drops the old column once everything matches. The `IS DISTINCT FROM` invariant makes nullable source columns work correctly. See README "Zero-downtime column rename" for the full operator recipe.
 
 ### 11.4 SQL Generation
 

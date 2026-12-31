@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `contract` no longer tells you to run `backfill` without warning that it can
+  lose data. If the app has already switched to the new column and the expand
+  has no `reverse`, `backfill` overwrites the newer values with ones computed
+  from the old column. The message and `contract --help` now say to compare the
+  columns first. The documented column rename left out `reverse`, which led
+  straight to this; it now includes it.
+
 ## [0.26.4] - 2026-12-30
 
 ### Security

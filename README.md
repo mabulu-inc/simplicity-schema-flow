@@ -301,12 +301,13 @@ columns:
     expand:
       from: middle_name
       transform: middle_name # identity → rename, not transform
+      reverse: middle_name_v2 # keep the old column current once the app writes only the new one
 ```
 
 What schema-flow does on the next `run`:
 
 1. Adds the new column (`middle_name_v2`).
-2. Installs a guarded dual-write trigger so that any write to `middle_name` mirrors into `middle_name_v2`.
+2. Installs a guarded dual-write trigger so that a write to either column mirrors into the other.
 3. Records state in `_smplcty_schema_flow.expand_state`. No row scan, no lock contention.
 
 Operator sequence:
@@ -323,8 +324,8 @@ disown
 schema-flow expand-status
 #   public.users.middle_name → middle_name_v2: expanded — 1,234 row(s) remaining
 
-# Deploy the app reading + writing the new column. Old code that still writes
-# the old column stays in sync via the trigger.
+# Deploy the app reading + writing the new column. Old and new code can run
+# side by side: the trigger keeps both columns in sync.
 
 # Once the app is fully cut over and backfill has completed, contract.
 # By default, `contract` drops every expanded column whose backfill is
@@ -339,7 +340,9 @@ schema-flow contract --allow-destructive
 
 The same invariant — `new IS DISTINCT FROM transform(old)` — gates the trigger, the backfill loop, and the contract check. It is null-safe by construction: identity renames of nullable columns work without infinite-looping or stranding rows.
 
-> Need a non-identity migration (e.g. `lower(email)`, `price_cents → price_dollars`)? Same flow. Optionally set `reverse:` for bidirectional dual-write during the transition.
+> **Always set `reverse:` for a rename.** Without it, a value the app writes only to the new column never reaches the old one. `contract` then refuses because the columns differ, and running `backfill` again overwrites the newer value with the old one.
+
+> Need a non-identity migration (e.g. `lower(email)`, `price_cents → price_dollars`)? Same flow. Set `reverse:` whenever the old value can be computed from the new one.
 
 ## Interval / validity indexes (GiST)
 
