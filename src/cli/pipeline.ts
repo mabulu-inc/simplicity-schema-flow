@@ -166,7 +166,7 @@ async function planAgainstDatabase(
     seedClient.release();
   }
 
-  const actual = await introspectDatabase(config, logger);
+  const actual = await introspectDatabase(config, logger, desired);
   const plan = buildPlan(desired, actual, {
     allowDestructive: config.allowDestructive,
     pgSchema: config.pgSchema,
@@ -214,7 +214,11 @@ async function planAgainstDatabase(
 /**
  * Introspect the live database to get the ActualState.
  */
-async function introspectDatabase(config: SimplicitySchemaConfig, logger: Logger): Promise<ActualState> {
+async function introspectDatabase(
+  config: SimplicitySchemaConfig,
+  logger: Logger,
+  desired: DesiredState,
+): Promise<ActualState> {
   const client = await acquireClient(config.connectionString, { pgSchema: config.pgSchema });
 
   try {
@@ -253,7 +257,16 @@ async function introspectDatabase(config: SimplicitySchemaConfig, logger: Logger
 
     const sequenceGrants = await getSequenceGrants(client, config.pgSchema);
     const partitionMaintenance = await getPartitionMaintenance(client);
-    const openExpands = await getOpenExpands(client, config.pgSchema);
+    const isNotNull = (table: TableSchema | undefined, column: string) =>
+      table?.columns.find((c) => c.name === column)?.nullable === false;
+    const openExpands = await getOpenExpands(client, config.pgSchema, {
+      lockTimeout: config.lockTimeout,
+      becomesNotNull: (table, column) =>
+        isNotNull(
+          desired.tables.find((t) => t.table === table),
+          column,
+        ) && !isNotNull(tablesMap.get(table), column),
+    });
 
     logger.debug(`Introspected: ${tableNames.length} tables, ${enumList.length} enums, ${fnList.length} functions`);
 
@@ -341,7 +354,9 @@ export async function holdLossyFunctionRecreates(
     held.has(op.objectName) && (op.type === 'drop_function' || op.type === 'create_function');
   const blocked = [...plan.blocked, ...plan.operations.filter(isHeld)];
   for (const op of plan.blocked) {
-    logger.warn(`Blocked (destructive): ${op.type} ${op.objectName} — ${op.heldReason ?? hint}`);
+    logger.warn(
+      `${op.destructive ? 'Blocked (destructive)' : 'Held back'}: ${op.type} ${op.objectName} — ${op.heldReason ?? hint}`,
+    );
   }
   return { operations: plan.operations.filter((op) => !isHeld(op)), blocked };
 }
@@ -364,7 +379,7 @@ export async function convergeAfterApply(
   // What the run held back stays held back here too.
   const heldKeys = new Set(blocked.map((op) => `${op.type}:${op.objectName}`));
   const replan = async (): Promise<Operation[]> => {
-    const actual = await introspectDatabase(config, logger);
+    const actual = await introspectDatabase(config, logger, desired);
     return buildPlan(desired, actual, {
       allowDestructive: config.allowDestructive,
       pgSchema: config.pgSchema,
@@ -420,7 +435,7 @@ export async function buildDesiredAndActual(
     normClient.release();
   }
 
-  const actual = await introspectDatabase(config, logger);
+  const actual = await introspectDatabase(config, logger, desired);
 
   // Hydrate actual seed data from the database for drift comparison
   const seedClient = await acquireClient(config.connectionString, { pgSchema: config.pgSchema });

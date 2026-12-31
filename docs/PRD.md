@@ -873,6 +873,8 @@ The following operations are **blocked by default** and require `--allow-destruc
 4. `schema-flow contract --allow-destructive` drops the old column and trigger. **Refuses** unless every row satisfies `new_col IS NOT DISTINCT FROM transform(old_col)`. Bypass with `--force --i-understand-data-loss`.
 5. The `expand:` block (and the old column entry) is removed from YAML. The next `run` is a no-op. This may also happen before `contract`: until it finishes, `run` holds back a drop of either column, even with `--allow-destructive`.
 
+`nullable: false` on the new column is held back while `backfill` still has rows to fill, and applied by the first `run` after that.
+
 If `reverse` is defined, the dual-write trigger also copies new → old, supporting bidirectional reads during the transition.
 
 The same invariant — `new IS DISTINCT FROM transform(old)` — gates the trigger, the backfill loop, and the contract check. It is null-safe, so nullable source columns and identity-transform renames behave correctly.

@@ -89,6 +89,18 @@ describe('generateSql', () => {
     expect(result).toContain('-- DROP TABLE "public"."old_table" CASCADE;');
   });
 
+  it.each(['\n', '\r\n', '\r'])('leaves no line of a held operation live when lines end in %j', (eol) => {
+    const plan: PlanResult = {
+      operations: [],
+      blocked: [
+        makeOp({ sql: `SELECT 1;${eol}SELECT 2`, destructive: true }),
+        makeOp({ sql: `SELECT 3;${eol}SELECT 4`, heldReason: `waiting${eol}SELECT 5` }),
+      ],
+    };
+    const lines = generateSql(plan).split(/[\r\n]+/);
+    expect(lines.filter((line) => line.includes('SELECT') && !line.startsWith('--'))).toEqual([]);
+  });
+
   it('includes blocked operations as comments by default', () => {
     const plan: PlanResult = {
       operations: [],

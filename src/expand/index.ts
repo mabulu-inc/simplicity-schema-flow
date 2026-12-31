@@ -784,14 +784,26 @@ export interface OpenExpand {
   newColumn: string;
   /** Qualified, quoted name of the trigger's function. */
   triggerFunction: string;
+  /** The new column is to become NOT NULL, and still has NULLs that `backfill` would fill. */
+  awaitingBackfill?: boolean;
+  /** SQLSTATE of the error, when checking for those NULLs failed. */
+  checkFailed?: string;
 }
 
-/** Expands in `pgSchema` whose dual-write trigger still reads and writes both columns. */
-export async function getOpenExpands(client: pg.ClientBase, pgSchema: string): Promise<OpenExpand[]> {
+/**
+ * Expands in `pgSchema` whose dual-write trigger still reads and writes both columns.
+ * `becomesNotNull` picks the new columns to check for rows `backfill` has yet to fill,
+ * which can scan the table.
+ */
+export async function getOpenExpands(
+  client: pg.ClientBase,
+  pgSchema: string,
+  options: { becomesNotNull?: (table: string, column: string) => boolean; lockTimeout?: number } = {},
+): Promise<OpenExpand[]> {
   const exists = await client.query(`SELECT to_regclass('_smplcty_schema_flow.expand_state') AS t`);
   if (!exists.rows[0].t) return [];
   const res = await client.query(
-    `SELECT e.id, c.relname, e.old_column, e.new_column, format('%I.%I', fn.nspname, p.proname) AS trigger_function
+    `SELECT e.id, e.table_name, c.relname, e.old_column, e.new_column, e.transform, format('%I.%I', fn.nspname, p.proname) AS trigger_function
      FROM _smplcty_schema_flow.expand_state e
      JOIN pg_catalog.pg_namespace n ON n.nspname = $1
      JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND e.table_name = n.nspname || '.' || c.relname
@@ -802,13 +814,61 @@ export async function getOpenExpands(client: pg.ClientBase, pgSchema: string): P
      ORDER BY e.id`,
     [pgSchema],
   );
-  return res.rows.map((r) => ({
-    stateId: r.id,
-    table: r.relname,
-    oldColumn: r.old_column,
-    newColumn: r.new_column,
-    triggerFunction: r.trigger_function,
-  }));
+  const open: OpenExpand[] = [];
+  for (const r of res.rows) {
+    const check = options.becomesNotNull?.(r.relname, r.new_column)
+      ? await checkRowsToFill(client, r, options.lockTimeout)
+      : { awaitingBackfill: false };
+    open.push({
+      stateId: r.id,
+      table: r.relname,
+      oldColumn: r.old_column,
+      newColumn: r.new_column,
+      triggerFunction: r.trigger_function,
+      ...check,
+    });
+  }
+  return open;
+}
+
+/** Read-only, because planning calls this and a transform can call any function. */
+async function checkRowsToFill(
+  client: pg.ClientBase,
+  state: ExpandState,
+  lockTimeout?: number,
+): Promise<Pick<OpenExpand, 'awaitingBackfill' | 'checkFailed'>> {
+  await client.query('BEGIN READ ONLY');
+  try {
+    if (lockTimeout !== undefined) await client.query(`SET LOCAL lock_timeout = ${lockTimeout}`);
+    const res = await client.query(
+      `SELECT EXISTS (SELECT 1 FROM ${state.table_name}
+       WHERE ${state.new_column} IS NULL AND (${state.transform}) IS NOT NULL) AS pending`,
+    );
+    return { awaitingBackfill: res.rows[0].pending };
+  } catch (err) {
+    return { awaitingBackfill: true, checkFailed: (err as { code?: string }).code ?? 'unknown' };
+  } finally {
+    await client.query('ROLLBACK');
+  }
+}
+
+/** Why `column` cannot be made NOT NULL yet, or undefined when nothing is waiting on `backfill`. */
+export function openExpandNotNullReason(
+  openExpands: OpenExpand[] | undefined,
+  table: string,
+  column: string,
+): string | undefined {
+  const open = openExpands?.find((e) => e.table === table && e.newColumn === column && e.awaitingBackfill);
+  if (!open) return undefined;
+  if (open.checkFailed) {
+    return (
+      `could not check whether every row is filled from ${open.oldColumn} (SQLSTATE ${open.checkFailed}). ` +
+      `Run \`schema-flow backfill\`, which shows any error in the transform, then run again`
+    );
+  }
+  return (
+    `it still has rows to fill from ${open.oldColumn}. ` + `Run \`schema-flow backfill\`, and the next run applies it`
+  );
 }
 
 /** Why `column` cannot be dropped yet, or undefined when no open expand uses it. */

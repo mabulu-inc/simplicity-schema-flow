@@ -111,13 +111,15 @@ export interface ExecuteResult {
    */
   blockedScripts: string[];
   /**
-   * Destructive operations the plan held back for want of `--allow-destructive`.
+   * Operations the plan held back: destructive ones for want of `--allow-destructive`,
+   * and any with a `heldReason`.
    * Filled by the caller that built the plan; the executor only runs what it is given.
    */
   blockedOperations: Operation[];
   /**
    * The stage the run was given, if any. Under `before-deploy`, everything in
-   * `blockedScripts` and `blockedOperations` waits for the `after-deploy` run.
+   * `blockedScripts` and `blockedOperations` waits for the `after-deploy` run,
+   * except operations with a `heldReason`, which says what they wait for.
    */
   stage?: Stage;
 }

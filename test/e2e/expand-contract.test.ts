@@ -11,8 +11,12 @@ import {
 } from './helpers.js';
 import { DATABASE_URL } from './setup.js';
 import type { TestProject } from './helpers.js';
-import { getPool } from '../../src/core/db.js';
-import { runContract, getExpandStatus, runBackfillAll, runBackfill } from '../../src/expand/index.js';
+import { getPool, removePool } from '../../src/core/db.js';
+import { createLogger } from '../../src/core/logger.js';
+import { buildDesiredAndActual, runAll } from '../../src/cli/pipeline.js';
+import { buildPlan } from '../../src/planner/index.js';
+import { generateSql } from '../../src/sql/index.js';
+import { runContract, getExpandStatus, getOpenExpands, runBackfillAll, runBackfill } from '../../src/expand/index.js';
 
 describe('E2E: Expand/contract lifecycle', () => {
   let ctx: TestProject;
@@ -760,6 +764,159 @@ ${extra}`;
          WHERE table_schema = '${ctx.schema}' AND table_name = 'users' AND column_name = 'state'`,
       );
       expect(rows).toEqual([]);
+    });
+  });
+
+  describe('a rename of a NOT NULL column', () => {
+    const oldOnly = (nullable: boolean) => `
+table: users
+columns:
+  - name: id
+    type: integer
+    primary_key: true
+    nullable: false
+  - name: status
+    type: text
+${nullable ? '' : '    nullable: false\n'}`;
+    const renamed = `  - name: state
+    type: text
+    nullable: false
+    expand:
+      from: status
+      transform: status
+      reverse: state
+`;
+
+    async function startRename(status: string | null): Promise<void> {
+      ctx = await useTestProject(DATABASE_URL);
+      writeSchema(ctx.dir, { 'tables/users.yaml': oldOnly(status === null) });
+      await runMigration(ctx);
+      await queryDb(ctx, `INSERT INTO "${ctx.schema}".users VALUES (1, $1)`, [status]);
+      writeSchema(ctx.dir, { 'tables/users.yaml': oldOnly(status === null) + renamed });
+      await runMigration(ctx);
+    }
+
+    const backfill = () => runBackfillAll({ connectionString: ctx.config.connectionString, pgSchema: ctx.schema });
+
+    async function isNullable(): Promise<unknown> {
+      const { rows } = await queryDb(
+        ctx,
+        `SELECT is_nullable FROM information_schema.columns
+         WHERE table_schema = '${ctx.schema}' AND table_name = 'users' AND column_name = 'state'`,
+      );
+      return rows[0].is_nullable;
+    }
+
+    it('holds NOT NULL on the new column until the backfill, then applies it', async () => {
+      await startRename('active');
+
+      const held = await runMigration(ctx);
+      expect(held.blockedOperations).toMatchObject([
+        {
+          type: 'tighten_not_null',
+          objectName: 'users.state',
+          destructive: false,
+          heldReason: expect.stringContaining('schema-flow backfill'),
+        },
+      ]);
+      expect(await isNullable()).toBe('YES');
+
+      await backfill();
+      const after = await runMigration(ctx);
+      expect(after.blockedOperations).toEqual([]);
+      expect(await isNullable()).toBe('NO');
+    });
+
+    it('still fails on a NULL that the backfill cannot fill', async () => {
+      await startRename(null);
+      await backfill();
+      await expect(runMigration(ctx)).rejects.toThrow(/tighten_not_null users\.state/);
+    });
+
+    it('comments out every line of a held NOT NULL in generated SQL', async () => {
+      await startRename('active');
+      const logger = createLogger({ verbose: false, quiet: true, json: false });
+      const { desired, actual } = await buildDesiredAndActual(ctx.config, logger);
+      const plan = buildPlan(desired, actual, { pgSchema: ctx.schema });
+      const lines = generateSql(plan).split('\n');
+      expect(lines.filter((l) => l.includes('SET NOT NULL'))).toHaveLength(1);
+      expect(lines.filter((l) => /not_null|NOT NULL/.test(l) && !l.startsWith('--'))).toEqual([]);
+    });
+
+    it('applies unrelated changes when the transform fails on a row', async () => {
+      await startRename('active');
+      await queryDb(
+        ctx,
+        `UPDATE _smplcty_schema_flow.expand_state SET transform = 'status::int::text' WHERE pg_schema = $1`,
+        [ctx.schema],
+      );
+      writeSchema(ctx.dir, { 'tables/users.yaml': oldOnly(false) + renamed + '  - name: extra\n    type: text\n' });
+
+      const result = await runMigration(ctx);
+
+      expect(result.blockedOperations).toMatchObject([
+        {
+          type: 'tighten_not_null',
+          objectName: 'users.state',
+          heldReason: expect.stringMatching(/could not check .*22P02/),
+        },
+      ]);
+      await assertColumnExists(ctx, 'users', 'extra');
+      await expect(backfill()).rejects.toThrow(/invalid input syntax for type integer/);
+    });
+
+    it('gives up on a locked table, and leaves the connection without a lock timeout', async () => {
+      await startRename('active');
+      const ownPool = new URL(DATABASE_URL);
+      ownPool.searchParams.set('application_name', 'lock-timeout-test');
+      const connectionString = ownPool.toString();
+      const blocker = await getPool(DATABASE_URL).connect();
+      try {
+        const before = await getPool(connectionString).query('SHOW lock_timeout');
+        await blocker.query('BEGIN');
+        await blocker.query(`LOCK TABLE "${ctx.schema}".users IN ACCESS EXCLUSIVE MODE`);
+        const client = await getPool(connectionString).connect();
+        try {
+          const open = await getOpenExpands(client, ctx.schema, { becomesNotNull: () => true, lockTimeout: 100 });
+          expect(open).toMatchObject([{ awaitingBackfill: true, checkFailed: '55P03' }]);
+        } finally {
+          client.release();
+        }
+        await blocker.query('ROLLBACK');
+
+        const logger = createLogger({ verbose: false, quiet: true, json: false });
+        await buildDesiredAndActual({ ...ctx.config, connectionString, lockTimeout: 1234 }, logger);
+        const after = await getPool(connectionString).query('SHOW lock_timeout');
+        expect(after.rows).toEqual(before.rows);
+      } finally {
+        await blocker.query('ROLLBACK');
+        blocker.release();
+        await removePool(connectionString);
+      }
+    });
+
+    it('does not let planning run a transform that writes', async () => {
+      await startRename('active');
+      await queryDb(ctx, `CREATE SEQUENCE "${ctx.schema}".calls`);
+      await queryDb(
+        ctx,
+        `UPDATE _smplcty_schema_flow.expand_state SET transform = 'nextval(''calls'')::text' WHERE pg_schema = $1`,
+        [ctx.schema],
+      );
+      const logger = createLogger({ verbose: false, quiet: true, json: false });
+      const { actual } = await buildDesiredAndActual(ctx.config, logger);
+      expect(actual.openExpands).toMatchObject([{ newColumn: 'state', awaitingBackfill: true }]);
+      const { rows } = await queryDb(ctx, `SELECT is_called FROM "${ctx.schema}".calls`);
+      expect(rows).toEqual([{ is_called: false }]);
+    });
+
+    it('does not call a held NOT NULL destructive', async () => {
+      await startRename('active');
+      const warnings: string[] = [];
+      const logger = createLogger({ verbose: false, quiet: true, json: false });
+      logger.warn = (message: string) => void warnings.push(message);
+      await runAll(ctx.config, logger);
+      expect(warnings).toEqual([expect.stringMatching(/^Held back: tighten_not_null users\.state — .*backfill/)]);
     });
   });
 });

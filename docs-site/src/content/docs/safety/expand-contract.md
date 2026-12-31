@@ -53,6 +53,12 @@ PostgreSQL fills in a column's default before the sync trigger runs. So on an in
 - **An explicit `NULL` counts as not written.** With `reverse` set, either column takes its value from the other, which may be holding its default. Without it, only the new column does.
 - **A default that can differ on every call,** such as `gen_random_uuid()`, `random()` or a `serial` sequence, cannot be recognized. `run` refuses that expand and applies none of the plan. It also refuses functions it does not know to be safe, such as `lower('X')`. Have the application write the value and remove the default first. A few functions that repeat within one insert, such as `now()`, are accepted.
 
+### `nullable: false` on the new column
+
+Declare it from the start if you like. `run` adds the column as nullable and holds `NOT NULL` back while `backfill` still has rows to fill, with a `Held back: tighten_not_null` warning. The first `run` that starts after the backfill applies it. If the transform gives `NULL` for a row, `backfill` cannot fill it, and `run` fails until you fix that row.
+
+While it waits, each `run` checks the table for unfilled rows. That check can read the whole table, but does not block writes.
+
 ## Workflow
 
 ### Step 1: Expand (`run`)
@@ -67,7 +73,7 @@ This:
 - Installs a guarded dual-write trigger that mirrors `email` writes into `email_lower`. Direct writes to `email_lower` are preserved (the trigger only fires when the source column actually changes).
 - Records state in `_smplcty_schema_flow.expand_state`.
 
-**No row scan, no lock contention** — `run` stays fast regardless of table size.
+**No row scan, no lock contention** — adding the column stays fast regardless of table size.
 
 ### Step 2: Backfill (out-of-band)
 

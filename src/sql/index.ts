@@ -89,10 +89,17 @@ export function generateSql(plan: PlanResult, options: GenerateSqlOptions = {}):
   }
 
   if (includeBlocked && plan.blocked.length > 0) {
-    lines.push('');
-    lines.push('-- BLOCKED (destructive) — uncomment to apply:');
-    for (const op of plan.blocked) {
-      lines.push(`-- ${addSemicolon(op.sql)}`);
+    const commentOut = (text: string) => text.split(/\r\n|\r|\n/).map((line) => `-- ${line}`);
+    const destructive = plan.blocked.filter((op) => op.destructive);
+    if (destructive.length > 0) {
+      lines.push('', '-- BLOCKED (destructive) — uncomment to apply:');
+      lines.push(...destructive.flatMap((op) => commentOut(addSemicolon(op.sql))));
+    }
+    for (const op of plan.blocked.filter((op) => !op.destructive)) {
+      lines.push(
+        '',
+        ...commentOut(`HELD BACK: ${op.type} ${op.objectName} — ${op.heldReason}:\n${addSemicolon(op.sql)}`),
+      );
     }
   }
 

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `run` no longer fails on an `expand` column declared `nullable: false` before
+  its rows are backfilled. It holds `NOT NULL` back with a warning, and the
+  first `run` after `backfill` applies it.
+- SQL generated for a plan now comments out every line of a held-back
+  operation. Before, only the first line of a multi-line one was commented out,
+  so running the file applied the rest.
+
 ## [0.26.6] - 2026-12-31
 
 ### Changed

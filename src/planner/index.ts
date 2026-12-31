@@ -32,7 +32,7 @@ import type {
   RoleSchema,
   ExtensionsSchema,
 } from '../schema/types.js';
-import { openExpandDropReason, planExpandColumn } from '../expand/index.js';
+import { openExpandDropReason, openExpandNotNullReason, planExpandColumn } from '../expand/index.js';
 import type { ExpandMeta, OpenExpand } from '../expand/index.js';
 
 // ─── Operation Types ───────────────────────────────────────────
@@ -216,7 +216,7 @@ export interface ActualState {
    *  pg_cron isn't installed in this database or no such job exists. Lets the
    *  planner skip re-emitting an unchanged schedule. */
   partitionMaintenance?: { schedule: string } | null;
-  /** Expands not yet contracted. Dropping either of their columns is held back. */
+  /** Expands not yet contracted, which hold back a drop of either column and an early NOT NULL. */
   openExpands?: OpenExpand[];
 }
 
@@ -227,7 +227,7 @@ export interface PlanOptions {
 
 export interface PlanResult {
   operations: Operation[];
-  /** Destructive operations held back: allowDestructive is false, or `heldReason` is set */
+  /** Operations held back: destructive without allowDestructive, or with a `heldReason` */
   blocked: Operation[];
   /** Objects a table's YAML declares unmanaged, which the plan leaves alone (#77). */
   unmanaged: UnmanagedObject[];
@@ -335,9 +335,10 @@ export function buildPlan(desired: DesiredState, liveState: ActualState, options
   allOps.push(...diffMaterializedViews(desired.materializedViews, actual.materializedViews, pgSchema));
 
   for (const op of allOps) {
-    if (op.type !== 'drop_column') continue;
+    if (op.type !== 'drop_column' && op.type !== 'tighten_not_null') continue;
     const [table, column] = op.objectName.split('.');
-    op.heldReason = openExpandDropReason(actual.openExpands, table, column);
+    const reason = op.type === 'drop_column' ? openExpandDropReason : openExpandNotNullReason;
+    op.heldReason = reason(actual.openExpands, table, column);
   }
 
   // Sort by phase
