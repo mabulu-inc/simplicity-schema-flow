@@ -165,6 +165,19 @@ Expand state lives in `_smplcty_schema_flow.expand_state`:
 
 The row is inserted automatically by `schema-flow run` when the dual-write trigger is installed.
 
+## Renaming a column
+
+Do not rename a column by only changing its `name` in the YAML. schema-flow compares names, so it adds an empty new column and plans to drop the old one, with its data.
+
+| The table                                   | How to rename                                                                                                                                                                |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Is used by code that is running             | [Expand/contract](#example-zero-downtime-column-rename), so old and new code both work during the deploy                                                                     |
+| Is not in use, or you can stop what uses it | `ALTER TABLE ... RENAME COLUMN` in a [pre-script](/simplicity-schema-flow/schema/scripts/#schema-changes-from-pre-scripts), with the new name in the YAML in the same change |
+
+`RENAME COLUMN` copies nothing and keeps the data, indexes and constraints. It locks the table only briefly, but code that uses the old name fails as soon as it runs.
+
+With expand/contract, indexes and constraints on the old column are dropped with it. Declare them on the new column.
+
 ## Example: zero-downtime column rename
 
 Identity transform — copy with no change. Works for nullable sources without infinite-looping or stranding rows. Always set `reverse` for a rename, so that a value the app writes only to the new column reaches the old one too.
