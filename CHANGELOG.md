@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.7] - 2026-12-31
+
 ### Fixed
 
 - `run` no longer fails on an `expand` column declared `nullable: false` before
@@ -841,7 +843,8 @@ existing function`. The drop is gated behind `--allow-destructive` (the
   coupling to any app's identity model, while keeping the common case
   param-free. Unknown or unset params fail with a clear error.
 
-[Unreleased]: https://github.com/mabulu-inc/simplicity-schema-flow/compare/v0.26.6...HEAD
+[Unreleased]: https://github.com/mabulu-inc/simplicity-schema-flow/compare/v0.26.7...HEAD
+[0.26.7]: https://github.com/mabulu-inc/simplicity-schema-flow/compare/v0.26.6...v0.26.7
 [0.26.6]: https://github.com/mabulu-inc/simplicity-schema-flow/compare/v0.26.5...v0.26.6
 [0.26.5]: https://github.com/mabulu-inc/simplicity-schema-flow/compare/v0.26.4...v0.26.5
 [0.26.4]: https://github.com/mabulu-inc/simplicity-schema-flow/compare/v0.26.3...v0.26.4
