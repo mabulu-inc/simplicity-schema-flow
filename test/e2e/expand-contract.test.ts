@@ -608,4 +608,158 @@ columns:
       expect(result.totalRowsUpdated).toBe(3);
     });
   });
+
+  describe('columns with a default', () => {
+    const table = (oldDefault: string | null, expandColumn = '') => `
+table: users
+columns:
+  - name: id
+    type: integer
+    primary_key: true
+    nullable: false
+  - name: status
+    type: varchar(20)
+${oldDefault === null ? '' : `    default: "${oldDefault}"\n`}${expandColumn}`;
+    const renamed = (newDefault: string | null) => `  - name: state
+    type: varchar(20)
+${newDefault === null ? '' : `    default: "${newDefault}"\n`}    expand:
+      from: status
+      transform: status
+      reverse: state
+`;
+
+    async function startRename(oldDefault: string | null, newDefault: string | null): Promise<void> {
+      ctx = await useTestProject(DATABASE_URL);
+      writeSchema(ctx.dir, { 'tables/users.yaml': table(oldDefault) });
+      await runMigration(ctx);
+      writeSchema(ctx.dir, { 'tables/users.yaml': table(oldDefault, renamed(newDefault)) });
+      await runMigration(ctx);
+      // The new column's own default is applied by the run after the one that adds it.
+      await runMigration(ctx);
+    }
+
+    async function inserted(columns: string, values: string): Promise<unknown> {
+      const { rows } = await queryDb(
+        ctx,
+        `INSERT INTO "${ctx.schema}".users (id${columns}) VALUES (1${values}) RETURNING status, state`,
+      );
+      return rows[0];
+    }
+
+    it.each([
+      ['old code, default on both', "'new'", "'new'", ', status', ", 'paid'", 'paid'],
+      ['new code, default on both', "'new'", "'new'", ', state', ", 'paid'", 'paid'],
+      ['neither column written', "'new'", "'new'", '', '', 'new'],
+      ['new code, default on the old column', "'new'", null, ', state', ", 'paid'", 'paid'],
+      ['old code, default on the new column', null, "'new'", ', status', ", 'paid'", 'paid'],
+      ['new code relying on the new default', null, "'new'", '', '', 'new'],
+      ['new code writing the default itself', "'new'", "'new'", ', state', ", 'new'", 'new'],
+    ])('keeps both columns equal on insert: %s', async (_name, oldDefault, newDefault, columns, values, expected) => {
+      await startRename(oldDefault, newDefault);
+      expect(await inserted(columns, values)).toEqual({ status: expected, state: expected });
+    });
+
+    it('leaves an insert that writes both columns alone', async () => {
+      await startRename("'new'", "'new'");
+      expect(await inserted(', status, state', ", 'a', 'b'")).toEqual({ status: 'a', state: 'b' });
+    });
+
+    it('accepts inserts from a session whose search_path lacks the column type', async () => {
+      ctx = await useTestProject(DATABASE_URL);
+      const order = (extra: string) => `
+table: orders
+columns:
+  - name: id
+    type: integer
+    primary_key: true
+    nullable: false
+  - name: status
+    type: order_status
+    default: "'new'"
+${extra}`;
+      const enumFile = { 'enums/order_status.yaml': 'name: order_status\nvalues: [new, paid]\n' };
+      writeSchema(ctx.dir, { ...enumFile, 'tables/orders.yaml': order('') });
+      await runMigration(ctx);
+      writeSchema(ctx.dir, {
+        ...enumFile,
+        'tables/orders.yaml': order(
+          `  - name: state\n    type: order_status\n    default: "'new'"\n    expand:\n      from: status\n      transform: status\n      reverse: state\n`,
+        ),
+      });
+      await runMigration(ctx);
+      await runMigration(ctx);
+
+      const client = await getPool(DATABASE_URL).connect();
+      try {
+        await client.query('BEGIN');
+        await client.query(`SET LOCAL search_path = ''`);
+        const { rows } = await client.query(
+          `INSERT INTO "${ctx.schema}".orders (id, state) VALUES (1, 'paid') RETURNING status::text, state::text`,
+        );
+        expect(rows).toEqual([{ status: 'paid', state: 'paid' }]);
+      } finally {
+        await client.query('ROLLBACK');
+        client.release();
+      }
+    });
+
+    it('recognizes now() as a default', async () => {
+      ctx = await useTestProject(DATABASE_URL);
+      const seen = (extra: string) => `
+table: users
+columns:
+  - name: id
+    type: integer
+    primary_key: true
+    nullable: false
+  - name: seen
+    type: timestamptz
+    default: now()
+${extra}`;
+      writeSchema(ctx.dir, { 'tables/users.yaml': seen('') });
+      await runMigration(ctx);
+      writeSchema(ctx.dir, {
+        'tables/users.yaml': seen(
+          '  - name: seen_at\n    type: timestamptz\n    default: now()\n    expand:\n      from: seen\n      transform: seen\n      reverse: seen_at\n',
+        ),
+      });
+      await runMigration(ctx);
+      await runMigration(ctx);
+      const { rows } = await queryDb(
+        ctx,
+        `INSERT INTO "${ctx.schema}".users (id, seen_at) VALUES (1, '2020-01-01Z') RETURNING seen = seen_at AS same`,
+      );
+      expect(rows).toEqual([{ same: true }]);
+    });
+
+    it('keeps a lossy transform from overwriting an old value that equals its default', async () => {
+      ctx = await useTestProject(DATABASE_URL);
+      const lossy = `  - name: state
+    type: varchar(20)
+    expand:
+      from: status
+      transform: lower(status)
+      reverse: state
+`;
+      writeSchema(ctx.dir, { 'tables/users.yaml': table("'New'") });
+      await runMigration(ctx);
+      writeSchema(ctx.dir, { 'tables/users.yaml': table("'New'", lossy) });
+      await runMigration(ctx);
+      expect(await inserted(', status, state', ", 'New', 'new'")).toEqual({ status: 'New', state: 'new' });
+    });
+
+    it('refuses an expand whose default differs on every call, before changing anything', async () => {
+      ctx = await useTestProject(DATABASE_URL);
+      writeSchema(ctx.dir, { 'tables/users.yaml': table('md5(random()::text)') });
+      await runMigration(ctx);
+      writeSchema(ctx.dir, { 'tables/users.yaml': table('md5(random()::text)', renamed(null)) });
+      await expect(runMigration(ctx)).rejects.toThrow(/users\.state: the default of "status" \(md5/);
+      const { rows } = await queryDb(
+        ctx,
+        `SELECT 1 FROM information_schema.columns
+         WHERE table_schema = '${ctx.schema}' AND table_name = 'users' AND column_name = 'state'`,
+      );
+      expect(rows).toEqual([]);
+    });
+  });
 });

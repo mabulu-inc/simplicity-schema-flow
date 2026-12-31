@@ -155,6 +155,46 @@ describe('Expand/Contract', () => {
     });
   });
 
+  describe('defaults the sync trigger can recognize', () => {
+    const planWithDefault = (expr: string, type = 'text') =>
+      planExpandColumn('t', 'b', type, { from: 'a', transform: 'a', reverse: 'b' }, undefined, [
+        { name: 'a', type, default: expr },
+        { name: 'b', type },
+      ]);
+
+    it.each([
+      "'x (y)'::character varying(20)",
+      '0::numeric(10,2)',
+      "'{}'::text[]",
+      'CURRENT_TIMESTAMP',
+      'CURRENT_TIMESTAMP(3)',
+      "(now() + '7 days'::interval)",
+      "timezone('utc'::text, now())",
+    ])('accepts %s', (expr) => {
+      expect(() => planWithDefault(expr)).not.toThrow();
+    });
+
+    it.each([
+      'gen_random_uuid()',
+      "nextval('t_a_seq'::regclass)",
+      "('x'::text || random())",
+      "(('x'::text = 'x'::text) AND random() > 0.5)",
+      "'x'::text AND random() > 0.5",
+      'clock_timestamp()',
+      'app.now()',
+    ])('refuses %s', (expr) => {
+      expect(() => planWithDefault(expr)).toThrow(/Cannot expand t\.b/);
+    });
+
+    it('refuses a serial column, whose default is its sequence', () => {
+      expect(() =>
+        planExpandColumn('t', 'b', 'bigint', { from: 'a', transform: 'a', reverse: 'b' }, undefined, [
+          { name: 'a', type: 'bigserial' },
+        ]),
+      ).toThrow(/Cannot expand t\.b/);
+    });
+  });
+
   describe('full expand/contract lifecycle', () => {
     let testSchema: string;
 

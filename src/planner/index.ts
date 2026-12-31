@@ -1293,7 +1293,7 @@ function createTableOps(
   // phase 11) so the column and trigger are both in place before seeds run
   // at phase 15.
   for (const col of expandColumns) {
-    const expandOps = planExpandColumn(table.table, col.name, col.type, col.expand!, pgSchema);
+    const expandOps = planExpandColumn(table.table, col.name, col.type, col.expand!, pgSchema, table.columns);
     for (const eop of expandOps) {
       ops.push({
         type: eop.type as OperationType,
@@ -1526,7 +1526,7 @@ function alterTableOps(
     if (!existingCol) {
       // Expand columns use expand operations instead of plain add_column
       if (col.expand) {
-        const expandOps = planExpandColumn(desired.table, col.name, col.type, col.expand, pgSchema);
+        const expandOps = planExpandColumn(desired.table, col.name, col.type, col.expand, pgSchema, desired.columns);
         for (const eop of expandOps) {
           ops.push({
             type: eop.type as OperationType,

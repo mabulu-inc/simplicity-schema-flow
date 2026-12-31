@@ -288,8 +288,8 @@ By default, contracts every expanded column whose backfill is complete
 (no rows where new_col IS DISTINCT FROM transform(old)). Rows that still
 have divergence are skipped with a log line and reported in the summary —
 run \`schema-flow backfill\` to drain them, then re-run contract. If the app
-already writes the new column and the expand has no \`reverse\`, compare the
-columns first: backfill overwrites the new column from the old one.
+already writes the new column, compare the columns first: backfill overwrites
+the new column from the old one.
 
 To contract a single column during a careful rollout, pass --table and
 --column. The same divergence gate applies.

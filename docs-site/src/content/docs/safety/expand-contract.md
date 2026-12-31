@@ -45,6 +45,14 @@ columns:
 | `reverse`    | string | no       | SQL expression to compute old from new — enables bidirectional dual-write |
 | `batch_size` | number | no       | Backfill batch size (default: 1000)                                       |
 
+### Columns with a default
+
+PostgreSQL fills in a column's default before the sync trigger runs. So on an insert, a column that holds just its default counts as not written, and takes its value from the other column. With `reverse` set, a rename works when either column, or both, has a `default:`.
+
+- **Declare both defaults when you add the `expand:` block,** and make them match. If they differ, a row that writes the new column's default value gets the old column's default instead. The trigger is created once, so a default you add or change later is not picked up while the expand is open.
+- **An explicit `NULL` counts as not written.** With `reverse` set, either column takes its value from the other, which may be holding its default. Without it, only the new column does.
+- **A default that can differ on every call,** such as `gen_random_uuid()`, `random()` or a `serial` sequence, cannot be recognized. `run` refuses that expand and applies none of the plan. It also refuses functions it does not know to be safe, such as `lower('X')`. Have the application write the value and remove the default first. A few functions that repeat within one insert, such as `now()`, are accepted.
+
 ## Workflow
 
 ### Step 1: Expand (`run`)
@@ -117,9 +125,8 @@ npx @smplcty/schema-flow contract --allow-destructive
 ```
 ERROR: 1,234 row(s) still satisfy `email_lower IS DISTINCT FROM (lower(email))`.
        Run `schema-flow backfill`, then re-run contract. But if the app already
-       writes email_lower and the expand has no `reverse`, compare the two
-       columns first: backfill would overwrite newer email_lower values with
-       ones computed from email.
+       writes email_lower, compare the two columns first: backfill would
+       overwrite newer email_lower values with ones computed from email.
 ```
 
 Bypass intentionally (rare — only when you accept losing source values for diverged rows):

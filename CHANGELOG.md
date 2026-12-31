@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `run` now refuses an `expand` when the sync depends on a default that can
+  differ on every call, such as `gen_random_uuid()` or a sequence. The sync
+  trigger cannot recognize such a value, so the two columns would drift apart.
+  The error says what to do first. Databases where the expand is already in
+  place are not affected; creating a new database from the same schema is
+  refused.
+
+### Fixed
+
+- An `expand` now keeps both columns in sync on insert when either has a
+  `default:`. Before, a new row got the default in one column and the real value
+  in the other, and `backfill` could then replace the real value with the
+  default. An expand that is already in place keeps its old trigger.
+- The sync trigger now finds types and functions on the migration's
+  `search_path`, whatever path the application writing the row uses.
+- When `contract` refuses because rows differ, it now warns that `backfill` can
+  overwrite newer values even when the expand has a `reverse`.
+
 ## [0.26.5] - 2026-12-31
 
 ### Fixed

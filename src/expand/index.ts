@@ -20,7 +20,7 @@
 
 import { readFile } from 'node:fs/promises';
 import type pg from 'pg';
-import type { ExpandDef } from '../schema/types.js';
+import type { ColumnDef, ExpandDef } from '../schema/types.js';
 import type { Logger } from '../core/logger.js';
 import { acquireClient, runBootstrapDDL } from '../core/db.js';
 import { acquireAdvisoryLock, releaseAdvisoryLock } from '../executor/index.js';
@@ -151,6 +151,43 @@ function rewriteForTrigger(expr: string, sourceColumn: string): string {
   return expr.replace(/\b(\w+)\b/g, (match) => (match === sourceColumn ? `NEW.${match}` : match));
 }
 
+type DefaultedColumn = Pick<ColumnDef, 'name' | 'type' | 'default'>;
+
+/** Default functions that return the same value throughout one INSERT. */
+const REPEATABLE_FUNCTIONS = new Set([
+  'now',
+  'transaction_timestamp',
+  'statement_timestamp',
+  'current_setting',
+  'timezone',
+  'date_trunc',
+  'current_timestamp',
+  'localtimestamp',
+  'current_time',
+  'localtime',
+]);
+
+function isRepeatable(expr: string): boolean {
+  const withoutLiterals = expr.replace(/'(?:[^']|'')*'/g, "''");
+  const bare = withoutLiterals.replace(/::\s*[\w".]+( varying)?\s*\(\d+(\s*,\s*\d+)?\)/g, '');
+  return [...bare.matchAll(/([a-z_"][\w".]*)\s*\(/gi)].every((m) => REPEATABLE_FUNCTIONS.has(m[1].toLowerCase()));
+}
+
+/** SQL that is true when the INSERT left `column` out, so it holds only its default. */
+function heldDefault(table: string, newColumn: string, column: DefaultedColumn | undefined): string | null {
+  if (!column) return null;
+  const expr = /^(big|small)?serial\d?$/i.test(column.type) ? 'nextval(...)' : column.default;
+  if (expr === undefined || expr === null || /^null\b/i.test(expr)) return null;
+  if (!isRepeatable(expr)) {
+    throw new Error(
+      `Cannot expand ${table}.${newColumn}: the default of "${column.name}" (${expr}) is not known to repeat within one insert, ` +
+        `so the sync trigger cannot tell a defaulted value from a written one, and the two columns would drift apart. ` +
+        `Have the application write "${column.name}" and remove its default before adding the expand.`,
+    );
+  }
+  return `NEW.${column.name} IS NOT DISTINCT FROM (${expr})::${column.type}`;
+}
+
 /**
  * Plan expand operations for a column migration.
  *
@@ -169,6 +206,7 @@ export function planExpandColumn(
   columnType: string,
   expand: ExpandDef,
   pgSchema?: string,
+  tableColumns: DefaultedColumn[] = [],
 ): ExpandOperation[] {
   const qualifiedTable = pgSchema ? `${pgSchema}.${tableName}` : tableName;
   const trgName = triggerName(pgSchema, tableName, newColumn);
@@ -209,16 +247,32 @@ export function planExpandColumn(
   //
   // The reverse branch, when present, fires on UPDATEs that change only the
   // new column. On INSERT it fires when only the new column was supplied.
+  //
+  // PostgreSQL fills in defaults before a BEFORE INSERT trigger runs, so a
+  // column that holds just its default counts as not supplied.
+  //
+  // The function keeps the migration's search_path: the column types and
+  // expressions it names may not resolve on the path of whoever writes a row.
   const forwardExpr = rewriteForTrigger(expand.transform, expand.from);
   const reverseExpr = expand.reverse ? rewriteForTrigger(expand.reverse, newColumn) : null;
 
+  const columnNamed = (name: string) => tableColumns.find((c) => c.name === name);
+  const newHeldDefault = heldDefault(tableName, newColumn, columnNamed(newColumn));
+  const oldHeldDefault = reverseExpr ? heldDefault(tableName, newColumn, columnNamed(expand.from)) : null;
+  const newNotWritten = newHeldDefault ? `(NEW.${newColumn} IS NULL OR ${newHeldDefault})` : `NEW.${newColumn} IS NULL`;
+  // The extra condition keeps an old value that equals its default when the
+  // new one already matches it: a lossy transform could not restore it.
+  const oldNotWritten = oldHeldDefault
+    ? `(NEW.${expand.from} IS NULL OR (${oldHeldDefault} AND NEW.${newColumn} IS DISTINCT FROM (${forwardExpr})))`
+    : `NEW.${expand.from} IS NULL`;
+
   const insertBranch = reverseExpr
-    ? `    IF NEW.${newColumn} IS NULL AND NEW.${expand.from} IS NOT NULL THEN
+    ? `    IF ${newNotWritten} AND NEW.${expand.from} IS NOT NULL THEN
       NEW.${newColumn} := ${forwardExpr};
-    ELSIF NEW.${expand.from} IS NULL AND NEW.${newColumn} IS NOT NULL THEN
+    ELSIF ${oldNotWritten} AND NEW.${newColumn} IS NOT NULL THEN
       NEW.${expand.from} := ${reverseExpr};
     END IF;`
-    : `    IF NEW.${newColumn} IS NULL THEN
+    : `    IF NEW.${newColumn} IS NULL${newHeldDefault ? ` OR (${newHeldDefault} AND NEW.${expand.from} IS NOT NULL)` : ''} THEN
       NEW.${newColumn} := ${forwardExpr};
     END IF;`;
 
@@ -242,7 +296,7 @@ ${updateBranch}
   END IF;
   RETURN NEW;
 END;
-$$ LANGUAGE plpgsql;
+$$ LANGUAGE plpgsql SET search_path FROM CURRENT;
 
 CREATE OR REPLACE TRIGGER ${trgName}
   BEFORE INSERT OR UPDATE ON ${qualifiedTable}
@@ -482,8 +536,8 @@ export async function checkBackfillComplete(client: pg.PoolClient, state: Expand
 
 function divergedRowsAdvice(state: ExpandState): string {
   return (
-    `Run \`schema-flow backfill\`, then re-run contract. But if the app already writes ${state.new_column} ` +
-    `and the expand has no \`reverse\`, compare the two columns first: ` +
+    `Run \`schema-flow backfill\`, then re-run contract. But if the app already writes ${state.new_column}, ` +
+    `compare the two columns first: ` +
     `backfill would overwrite newer ${state.new_column} values with ones computed from ${state.old_column}.`
   );
 }
