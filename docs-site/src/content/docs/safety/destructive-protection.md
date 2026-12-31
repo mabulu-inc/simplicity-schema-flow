@@ -39,6 +39,8 @@ These operations are **blocked by default** and require `--allow-destructive`. W
 - Pre/post scripts under `pre/destructive/` or `post/destructive/`. See
   [Destructive scripts](/simplicity-schema-flow/schema/scripts/#destructive-scripts).
 
+`drop_column` on either column of an [expand](/simplicity-schema-flow/safety/expand-contract/) that has not been contracted is held back even with `--allow-destructive`.
+
 ## Behavior
 
 When a blocked operation is encountered:

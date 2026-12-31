@@ -18,6 +18,7 @@
  * State tracked in `_smplcty_schema_flow.expand_state`.
  */
 
+import { readFile } from 'node:fs/promises';
 import type pg from 'pg';
 import type { ExpandDef } from '../schema/types.js';
 import type { Logger } from '../core/logger.js';
@@ -292,6 +293,8 @@ export interface BackfillOptions {
   transform: string;
   batchSize?: number;
   pgSchema?: string;
+  /** SQL file run at the start of every batch's transaction, as in `run`. */
+  perTxSqlPath?: string;
   logger?: Logger;
 }
 
@@ -310,14 +313,26 @@ export interface BackfillResult {
  *     definition of "backfill done".
  */
 export async function runBackfill(options: BackfillOptions): Promise<BackfillResult> {
-  const { connectionString, tableName, newColumn, transform, batchSize = 1000, pgSchema, logger } = options;
+  const {
+    connectionString,
+    tableName,
+    newColumn,
+    transform,
+    batchSize = 1000,
+    pgSchema,
+    perTxSqlPath,
+    logger,
+  } = options;
 
   const qualifiedTable = pgSchema ? `${pgSchema}.${tableName}` : tableName;
+  const perTxSql = perTxSqlPath ? await readFile(perTxSqlPath, 'utf-8') : null;
   let totalUpdated = 0;
 
   while (true) {
     const client = await acquireClient(connectionString, { pgSchema });
     try {
+      await client.query('BEGIN');
+      if (perTxSql) await client.query(perTxSql);
       const res = await client.query(
         `UPDATE ${qualifiedTable} SET ${newColumn} = ${transform}
          WHERE ctid = ANY(
@@ -328,10 +343,14 @@ export async function runBackfill(options: BackfillOptions): Promise<BackfillRes
            )
          )`,
       );
+      await client.query('COMMIT');
       const updated = res.rowCount ?? 0;
       totalUpdated += updated;
       logger?.debug(`Backfilled ${updated} rows (total: ${totalUpdated})`);
       if (updated === 0) break;
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
     } finally {
       client.release();
     }
@@ -351,6 +370,8 @@ export interface BackfillAllOptions {
   /** Max concurrent backfills (default 1). */
   concurrency?: number;
   batchSize?: number;
+  /** SQL file run at the start of every batch's transaction, as in `run`. */
+  perTxSqlPath?: string;
   logger?: Logger;
 }
 
@@ -366,7 +387,7 @@ export interface BackfillAllResult {
  * the last invocation left off, because `runBackfill` is idempotent.
  */
 export async function runBackfillAll(options: BackfillAllOptions): Promise<BackfillAllResult> {
-  const { connectionString, pgSchema, table, column, concurrency = 1, batchSize, logger } = options;
+  const { connectionString, pgSchema, table, column, concurrency = 1, batchSize, perTxSqlPath, logger } = options;
 
   const states: ExpandState[] = [];
   const client = await acquireClient(connectionString, { pgSchema });
@@ -416,6 +437,7 @@ export async function runBackfillAll(options: BackfillAllOptions): Promise<Backf
       transform: state.transform,
       pgSchema: effectiveSchema,
       batchSize,
+      perTxSqlPath,
       logger,
     });
     perState.push({ table: state.table_name, column: state.new_column, rowsUpdated: result.rowsUpdated });
@@ -699,6 +721,62 @@ export async function runContractAll(options: ContractAllOptions): Promise<Contr
 }
 
 // ─── Status ─────────────────────────────────────────────────────
+
+/** An expand whose dual-write trigger is still live, so neither column can go. */
+export interface OpenExpand {
+  stateId: number;
+  table: string;
+  oldColumn: string;
+  newColumn: string;
+  /** Qualified, quoted name of the trigger's function. */
+  triggerFunction: string;
+}
+
+/** Expands in `pgSchema` whose dual-write trigger still reads and writes both columns. */
+export async function getOpenExpands(client: pg.ClientBase, pgSchema: string): Promise<OpenExpand[]> {
+  const exists = await client.query(`SELECT to_regclass('_smplcty_schema_flow.expand_state') AS t`);
+  if (!exists.rows[0].t) return [];
+  const res = await client.query(
+    `SELECT e.id, c.relname, e.old_column, e.new_column, format('%I.%I', fn.nspname, p.proname) AS trigger_function
+     FROM _smplcty_schema_flow.expand_state e
+     JOIN pg_catalog.pg_namespace n ON n.nspname = $1
+     JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND e.table_name = n.nspname || '.' || c.relname
+     JOIN pg_catalog.pg_trigger t ON t.tgrelid = c.oid AND t.tgname = lower(e.trigger_name)::name
+     JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
+     JOIN pg_catalog.pg_namespace fn ON fn.oid = p.pronamespace
+     WHERE e.status = 'expanded'
+     ORDER BY e.id`,
+    [pgSchema],
+  );
+  return res.rows.map((r) => ({
+    stateId: r.id,
+    table: r.relname,
+    oldColumn: r.old_column,
+    newColumn: r.new_column,
+    triggerFunction: r.trigger_function,
+  }));
+}
+
+/** Why `column` cannot be dropped yet, or undefined when no open expand uses it. */
+export function openExpandDropReason(
+  openExpands: OpenExpand[] | undefined,
+  table: string,
+  column: string,
+): string | undefined {
+  const open = openExpands?.find((e) => e.table === table && (e.oldColumn === column || e.newColumn === column));
+  if (!open) return undefined;
+  if (open.oldColumn === column) {
+    return (
+      `its values are still being moved to ${open.newColumn}, and dropping it here would break every write to ${table}. ` +
+      `Run \`schema-flow contract\`, which drops it once the two columns match`
+    );
+  }
+  return (
+    `it is still kept in sync with ${open.oldColumn}, and dropping it here would break every write to ${table}. ` +
+    `To abandon the expand, first run \`DROP FUNCTION ${open.triggerFunction}() CASCADE; ` +
+    `DELETE FROM _smplcty_schema_flow.expand_state WHERE id = ${open.stateId}\``
+  );
+}
 
 /**
  * Get all expand/contract migration states.

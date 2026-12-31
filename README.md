@@ -202,7 +202,7 @@ Per-object privileges are declared with `grants:` on the table (or function/view
 --lock-timeout              Lock timeout in ms (default: 5000)
 --statement-timeout         Statement timeout in ms (default: 30000)
 --max-retries               Retries on transient errors (default: 3)
---per-tx-sql                SQL file injected at the start of every executor transaction (e.g. SET LOCAL for audit triggers)
+--per-tx-sql                SQL file injected at the start of every executor transaction and backfill batch (e.g. SET LOCAL for audit triggers)
 --verbose                   Verbose output
 --quiet                     Suppress non-error output
 --json                      JSON output
@@ -335,7 +335,8 @@ schema-flow expand-status
 schema-flow contract --allow-destructive
 
 # Cleanup: remove the `expand:` block (and the old column entry) from YAML.
-# The next `run` is a no-op.
+# The next `run` is a no-op. If a pipeline runs schema-flow on every release, do
+# this before `contract`: `run` holds the drop until `contract` has finished.
 ```
 
 The same invariant — `new IS DISTINCT FROM transform(old)` — gates the trigger, the backfill loop, and the contract check. It is null-safe by construction: identity renames of nullable columns work without infinite-looping or stranding rows.

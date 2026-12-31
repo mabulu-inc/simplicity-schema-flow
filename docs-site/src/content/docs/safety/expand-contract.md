@@ -74,7 +74,9 @@ nohup schema-flow backfill > backfill.log 2>&1 &
 disown
 ```
 
-Filter to a specific scope and/or parallelise:
+Each batch is one transaction, and starts with the [`--per-tx-sql`](/simplicity-schema-flow/schema/scripts/#--per-tx-sql-per-transaction-prelude) file if one is configured, so an audit trigger that needs an actor accepts the update.
+
+Filter to a specific scope and/or parallelize:
 
 ```bash
 schema-flow backfill --table users
@@ -129,6 +131,10 @@ npx @smplcty/schema-flow contract --allow-destructive --force --i-understand-dat
 ### Step 6: Clean up YAML
 
 Remove the `expand:` block (and the old column entry) from the table file. The next `run` is a no-op.
+
+If a pipeline runs schema-flow on every release, do this step before step 5. A `run` between `contract` and the cleanup would add the old column back, empty.
+
+Cleaning up first is safe. Until `contract` finishes, `run` holds back a drop of either column, even with `--allow-destructive` or `--stage after-deploy`, because dropping one would break every write to the table. The held drop is reported as blocked, with what to do next. To abandon an expand instead, remove the new column from the table file, and the message gives the SQL that ends the sync.
 
 ## State tracking
 

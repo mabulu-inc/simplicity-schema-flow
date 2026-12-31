@@ -868,10 +868,10 @@ The following operations are **blocked by default** and require `--allow-destruc
 **Expand/Contract column migrations:**
 
 1. `schema-flow run` adds the new column and installs a guarded dual-write trigger. State recorded in `_smplcty_schema_flow.expand_state`. **Fast — no row scan.**
-2. `schema-flow backfill` drains pending backfills out-of-band. Idempotent and resumable; safe to run multiple times, safe to kill and restart, safe to background with `nohup`/systemd/k8s.
+2. `schema-flow backfill` drains pending backfills out-of-band. Idempotent and resumable; safe to run multiple times, safe to kill and restart, safe to background with `nohup`/systemd/k8s. Each batch is one transaction and starts with the `--per-tx-sql` file, if configured.
 3. Application switches to reading + writing the new column. Old writes to the old column stay in sync via the trigger (which is guarded so direct writes to the new column are preserved).
 4. `schema-flow contract --allow-destructive` drops the old column and trigger. **Refuses** unless every row satisfies `new_col IS NOT DISTINCT FROM transform(old_col)`. Bypass with `--force --i-understand-data-loss`.
-5. The `expand:` block (and the old column entry) is removed from YAML. The next `run` is a no-op.
+5. The `expand:` block (and the old column entry) is removed from YAML. The next `run` is a no-op. This may also happen before `contract`: until it finishes, `run` holds back a drop of either column, even with `--allow-destructive`.
 
 If `reverse` is defined, the dual-write trigger also copies new → old, supporting bidirectional reads during the transition.
 

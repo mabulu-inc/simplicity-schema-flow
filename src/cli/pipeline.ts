@@ -4,6 +4,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { getOpenExpands } from '../expand/index.js';
 import { applyStage, destructiveHint, type SimplicitySchemaConfig } from '../core/config.js';
 import type { Logger } from '../core/logger.js';
 import { discoverAllSources, resolveImportParams } from '../core/sources.js';
@@ -252,6 +253,7 @@ async function introspectDatabase(config: SimplicitySchemaConfig, logger: Logger
 
     const sequenceGrants = await getSequenceGrants(client, config.pgSchema);
     const partitionMaintenance = await getPartitionMaintenance(client);
+    const openExpands = await getOpenExpands(client, config.pgSchema);
 
     logger.debug(`Introspected: ${tableNames.length} tables, ${enumList.length} enums, ${fnList.length} functions`);
 
@@ -265,6 +267,7 @@ async function introspectDatabase(config: SimplicitySchemaConfig, logger: Logger
       extensions,
       sequenceGrants,
       partitionMaintenance,
+      openExpands,
     };
   } finally {
     client.release();
@@ -338,7 +341,7 @@ export async function holdLossyFunctionRecreates(
     held.has(op.objectName) && (op.type === 'drop_function' || op.type === 'create_function');
   const blocked = [...plan.blocked, ...plan.operations.filter(isHeld)];
   for (const op of plan.blocked) {
-    logger.warn(`Blocked (destructive): ${op.type} ${op.objectName} — ${hint}`);
+    logger.warn(`Blocked (destructive): ${op.type} ${op.objectName} — ${op.heldReason ?? hint}`);
   }
   return { operations: plan.operations.filter((op) => !isHeld(op)), blocked };
 }

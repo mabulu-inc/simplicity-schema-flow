@@ -132,6 +132,7 @@ interface BackfillOptions {
   transform: string;
   pgSchema?: string;
   batchSize?: number;
+  perTxSqlPath?: string; // SQL file run at the start of every batch
   logger?: Logger;
 }
 
@@ -146,6 +147,7 @@ interface BackfillAllOptions {
   column?: string; // "table.column"
   concurrency?: number;
   batchSize?: number;
+  perTxSqlPath?: string; // SQL file run at the start of every batch
   logger?: Logger;
 }
 

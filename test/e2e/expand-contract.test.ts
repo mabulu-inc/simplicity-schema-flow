@@ -1,3 +1,5 @@
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { describe, it, expect, afterEach } from 'vitest';
 import {
   useTestProject,
@@ -483,5 +485,127 @@ columns:
     } finally {
       client2.release();
     }
+  });
+
+  describe('a rename in progress', () => {
+    const idColumn = `
+table: users
+columns:
+  - name: id
+    type: integer
+    primary_key: true
+    nullable: false
+`;
+    const oldColumn = `  - name: middle_name
+    type: text
+`;
+    const newColumn = `  - name: middle_name_v2
+    type: text
+`;
+    const expand = `    expand:
+      from: middle_name
+      transform: middle_name
+      reverse: middle_name_v2
+`;
+
+    async function startRename(): Promise<void> {
+      ctx = await useTestProject(DATABASE_URL);
+      writeSchema(ctx.dir, { 'tables/users.yaml': idColumn + oldColumn });
+      await runMigration(ctx);
+      await queryDb(ctx, `INSERT INTO "${ctx.schema}".users (id, middle_name) VALUES (1, 'Quincy')`);
+      writeSchema(ctx.dir, { 'tables/users.yaml': idColumn + oldColumn + newColumn + expand });
+      await runMigration(ctx);
+    }
+
+    it('(7) keeps the old column until contract, even with destructive changes allowed', async () => {
+      await startRename();
+
+      writeSchema(ctx.dir, { 'tables/users.yaml': idColumn + newColumn });
+      const held = await runMigration(ctx, { allowDestructive: true });
+
+      expect(held.blockedOperations).toMatchObject([
+        { type: 'drop_column', objectName: 'users.middle_name', heldReason: expect.stringContaining('contract') },
+      ]);
+      await queryDb(ctx, `INSERT INTO "${ctx.schema}".users (id, middle_name_v2) VALUES (2, 'Ann')`);
+      const { rows } = await queryDb(ctx, `SELECT middle_name FROM "${ctx.schema}".users WHERE id = 2`);
+      expect(rows).toEqual([{ middle_name: 'Ann' }]);
+
+      await runBackfillAll({ connectionString: ctx.config.connectionString, pgSchema: ctx.schema });
+      await runContract({
+        connectionString: ctx.config.connectionString,
+        tableName: 'users',
+        newColumn: 'middle_name_v2',
+        pgSchema: ctx.schema,
+      });
+      const after = await runMigration(ctx, { allowDestructive: true });
+      expect(after.blockedOperations).toEqual([]);
+      const final = await queryDb(ctx, `SELECT * FROM "${ctx.schema}".users ORDER BY id`);
+      expect(final.rows).toEqual([
+        { id: 1, middle_name_v2: 'Quincy' },
+        { id: 2, middle_name_v2: 'Ann' },
+      ]);
+    });
+
+    it('(8) keeps the new column while its sync trigger still writes it', async () => {
+      await startRename();
+
+      writeSchema(ctx.dir, { 'tables/users.yaml': idColumn + oldColumn });
+      const held = await runMigration(ctx, { allowDestructive: true });
+
+      expect(held.blockedOperations).toMatchObject([{ type: 'drop_column', objectName: 'users.middle_name_v2' }]);
+      await queryDb(ctx, `INSERT INTO "${ctx.schema}".users (id, middle_name) VALUES (2, 'Ann')`);
+    });
+
+    it('(9) the statements it prints abandon the rename', async () => {
+      await startRename();
+      writeSchema(ctx.dir, { 'tables/users.yaml': idColumn + oldColumn });
+      const held = await runMigration(ctx, { allowDestructive: true });
+
+      const abandon = held.blockedOperations[0].heldReason!.match(/`(DROP FUNCTION [^`]+)`/)![1];
+      await queryDb(ctx, abandon);
+      const after = await runMigration(ctx, { allowDestructive: true });
+
+      expect(after.blockedOperations).toEqual([]);
+      await queryDb(ctx, `INSERT INTO "${ctx.schema}".users (id, middle_name) VALUES (2, 'Ann')`);
+      const { rows } = await queryDb(ctx, `SELECT * FROM "${ctx.schema}".users ORDER BY id`);
+      expect(rows).toEqual([
+        { id: 1, middle_name: 'Quincy' },
+        { id: 2, middle_name: 'Ann' },
+      ]);
+    });
+
+    it('(10) backfill runs the per-tx SQL in every batch', async () => {
+      await startRename();
+      await queryDb(ctx, `INSERT INTO "${ctx.schema}".users (id, middle_name) VALUES (2, 'Ann'), (3, 'Lee')`);
+      await queryDb(ctx, `ALTER TABLE "${ctx.schema}".users DISABLE TRIGGER USER`);
+      await queryDb(ctx, `UPDATE "${ctx.schema}".users SET middle_name_v2 = NULL`);
+      await queryDb(ctx, `ALTER TABLE "${ctx.schema}".users ENABLE TRIGGER USER`);
+      await queryDb(
+        ctx,
+        `CREATE FUNCTION "${ctx.schema}".require_actor() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+           IF coalesce(current_setting('app.actor_id', true), '') = '' THEN
+             RAISE EXCEPTION 'app.actor_id is not set';
+           END IF;
+           RETURN NEW;
+         END $$`,
+      );
+      await queryDb(
+        ctx,
+        `CREATE TRIGGER require_actor BEFORE UPDATE ON "${ctx.schema}".users
+         FOR EACH ROW EXECUTE FUNCTION "${ctx.schema}".require_actor()`,
+      );
+      const perTxSqlPath = path.join(ctx.dir, 'per-tx.sql');
+      fs.writeFileSync(perTxSqlPath, `SELECT set_config('app.actor_id', '1', true)`);
+
+      const result = await runBackfillAll({
+        connectionString: ctx.config.connectionString,
+        pgSchema: ctx.schema,
+        batchSize: 1,
+        perTxSqlPath,
+      });
+
+      expect(result.totalRowsUpdated).toBe(3);
+    });
   });
 });

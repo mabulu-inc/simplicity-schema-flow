@@ -15,6 +15,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from the old column. The message and `contract --help` now say to compare the
   columns first. The documented column rename left out `reverse`, which led
   straight to this; it now includes it.
+- `backfill` now runs the `--per-tx-sql` file at the start of every batch, as
+  `run` does. Without it, `backfill` failed on any table whose audit trigger
+  needs an actor.
+- `run` no longer drops a column whose expand has not been contracted, even with
+  `--allow-destructive` or `--stage after-deploy`. The drop left the sync
+  trigger behind, and every write to the table then failed. The drop is now
+  reported as blocked, with what to do next. This also means the old column can
+  leave the YAML before `contract` runs.
 
 ## [0.26.4] - 2026-12-30
 

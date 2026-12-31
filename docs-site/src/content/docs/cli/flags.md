@@ -19,7 +19,7 @@ All commands accept these flags:
 | `--lock-timeout <ms>`       | Lock acquisition timeout (default: `5000`)                                                                                   |
 | `--statement-timeout <ms>`  | Statement execution timeout (default: `30000`)                                                                               |
 | `--max-retries <n>`         | Max retries on transient errors (default: `3`)                                                                               |
-| `--per-tx-sql <path>`       | SQL injected at the start of every executor transaction (e.g. `SET LOCAL` for audit triggers)                                |
+| `--per-tx-sql <path>`       | SQL injected at the start of every executor transaction and `backfill` batch (e.g. `SET LOCAL` for audit triggers)           |
 | `--verbose`                 | Verbose output                                                                                                               |
 | `--quiet`                   | Suppress non-error output                                                                                                    |
 | `--json`                    | Output in JSON format                                                                                                        |

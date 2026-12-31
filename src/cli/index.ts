@@ -17,7 +17,7 @@ import {
   holdLossyFunctionRecreates,
   convergeAfterApply,
 } from './pipeline.js';
-import { resolveConfig, destructiveHint, STAGES } from '../core/config.js';
+import { resolveConfig, STAGES } from '../core/config.js';
 import { createLogger } from '../core/logger.js';
 import { testConnection, closePool, acquireClient } from '../core/db.js';
 import { detectDrift } from '../drift/index.js';
@@ -255,7 +255,7 @@ async function main(): Promise<void> {
               });
             }
           } else if (plan.blocked.length > 0) {
-            logger.warn(`No operations applied — all fixes are destructive (${destructiveHint(config.stage)}).`);
+            logger.warn('No operations applied — every fix is held back, for the reasons above.');
           }
         }
         break;
@@ -463,6 +463,7 @@ async function main(): Promise<void> {
           table: parsed.table,
           column: parsed.column,
           concurrency: parsed.concurrency,
+          perTxSqlPath: config.perTxSqlPath,
           logger,
         });
 

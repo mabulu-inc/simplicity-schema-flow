@@ -140,6 +140,7 @@ export type {
   ExpandOperationType,
   ExpandOperation,
   ExpandState,
+  OpenExpand,
   BackfillOptions,
   BackfillResult,
   BackfillAllOptions,
